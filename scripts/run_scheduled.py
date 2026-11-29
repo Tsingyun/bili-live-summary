@@ -19,7 +19,9 @@
 2. 以子进程方式跑 daily_pipeline.py，输出同时落到 logs/run_scheduled_YYYY-MM-DD.log；
 3. 失败自动重试（默认 2 次，退避 120s）——管线是幂等的，重跑即从断点续做；
 4. 把本次结果写成 logs/scheduled_last_run.json（退出码、耗时、失败摘要），
-   供自动化/人后续汇报，不依赖 agent 会话存活。
+   供自动化/人后续汇报，不依赖 agent 会话存活；
+5. ★ 目标日期已在 state.done_dates 时，跳过取源/补档与管线（--force 除外），
+   防止删源后只留 MP4 的已完成场次被判 no_local_source、又被 rec 站整段重下。
 
 用法
 ----
@@ -97,6 +99,16 @@ def _guard_done_today(path):
                 and d.get('ok') is True)
     except Exception:
         return False
+
+
+def _target_date_is_done(cfg, ymd):
+    """目标直播日期已在 state.done_dates（用 load_config 产物，自带 _dirs）。"""
+    try:
+        import common
+        done = set((common.load_state(cfg).get('done_dates') or []))
+    except Exception:
+        done = set()
+    return ymd in done
 
 
 def _resolve_target_date(extra):
@@ -224,6 +236,21 @@ def main():
 
     if args.source_only:
         _source_only(workdir, extra)
+        return 0
+
+    # ★ 2026-11-29：已完成的日期绝不再次取源/补档。
+    #   场景：会话内补跑完已删源 FLV，只留 MP4 交付件；04:20 计划任务的目标
+    #   日期还是那一场，判源器看不到 FLV 就判 no_local_source → 把同一场从
+    #   rec 站整段重下、又落一个几乎相同的 MP4。done_dates 是更权威的完成信号。
+    #   --force 显式要求重跑时才允许（用于重建/换源）。
+    ymd_done = _resolve_target_date(extra)
+    if not force and _target_date_is_done(_load_cfg(workdir), ymd_done):
+        msg = ('[run_scheduled] %s 已在 state.done_dates，跳过取源与管线'
+               '（避免重复下载同一场；--force 可强制重跑）' % ymd_done)
+        print(msg)
+        _write_outcome(outcome_path, {'skipped': True,
+                                      'reason': 'already_done_date',
+                                      'date': ymd_done, 'at': _now()})
         return 0
 
     if not force and _guard_done_today(guard_path):

@@ -208,6 +208,7 @@ python scripts/source_decider.py --config <cfg> --date YYYY-MM-DD --json
 - `DOWNLOAD` → 本地有残缺/低画质源先 `completeness_guard.repair_incomplete_session()` 隔离（**绝不删**）再下完整版，本地无源则直接 `rec_fetch_date.fetch_date(no_pipeline=True)` 落位；落位成功后才跑管线，三层判据真正生效；
 - `UNKNOWN`（停播）→ 不下载、不空跑，正常退出；
 - `FAILED`（补档失败）→ 阻断本轮、不写日级守卫 → 06:20 兜底自动重试。
+- ★ 2026-11-29 补强：进入步骤0 之前先查 `state.done_dates`，**目标日期已完成就直接跳过取源/补档/管线**（`--force` 才强制）。否则会话内补跑删掉源 FLV、只留 MP4 后，04:20 计划任务会把同一场判成 `no_local_source`，从 rec 站整段重下并落第二个几乎相同的 MP4（11-27/11-28 各发生过一次）。
 - 验证用：`python run_scheduled.py --source-only [-- --date YYYY-MM-DD]` 只打印决策、不下载不跑管线。
 
 ### 缺失录播自动检查 + 三级备份补档（2026-09-05 新增）
