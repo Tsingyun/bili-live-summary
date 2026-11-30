@@ -334,6 +334,7 @@ python cleanup.py --sweep --aggressive  # 无视保留天数，清空全部临�
 - **合并产物先写 `.part.mp4`，校验时长达标（≥各分段之和 95%）后原子改名**；复用已有产物时同样校验时长——
   只看"文件存在 + 体积 >1MB"会把上次被杀留下的半截合并视频当成已完成，直接送去转写，结果一场直播只总结一半。
 - 合并产物默认落在**录播根目录**（`local.root`，`local_merge.merge_output=recording_root`），文件名沿用首段 basename 加 `.mp4`（**不带 `_merged`**）；扫描器按「MP4=交付件」排除，不会被当成新录播重复处理。幂等（已存在且完整则跳过）。**合并 MP4 是交付件（整场可正常播放），默认永久保留，任何清扫都不删；校验通过后源 FLV 清零删除。**
+- ★ **同一场中途换标题（2026-12-01 用户规则）**：合并的多段若标题不同（如首段「陪你这个猪过周一！唱唱聊聊」、后两段「陪你这个猪过周一！玩奥日2！」），**文件名与总结要体现标题更换**——`merge_session_titles()` 把各段不同标题去重保序后用 `→` 串联，公共前缀（以标点收尾）只写一次：`陪你这个猪过周一！唱唱聊聊→玩奥日2！`。该合并标题同时用于 MP4 交付件名、TXT/SRT 名、Word H2 小节标题、原文汇总 DOCX 标题、state.title。仍只出一份总结、一个 MP4。自测 `selftest_merge_titles.py`(7项)。
 - 配置项（`config.json` 的 `local_merge`）：`enabled`(总开关) / `max_gap_sec`(连续判定间隙上限，默认 600) / `allow_overlap_sec`(允许的负间隙，默认 60) / `merge_output`(`recording_root`=合并产物落录播根目录，默认) / `delete_sources_after_verify`(默认 true：合并 MP4 校验通过后清零删除源 FLV 分段) / `keep_merged`(历史开关) / `exclude_dates`(日期列表，**显式强制不合并**)。
 - **单文件目录、或 `local_merge.enabled=false`** 时退化为旧行为（每目录取首个文件），不合并。
 - ⚠️ **临界风险**：若某日期多文件真实间隙只比 `max_gap_sec` 略大（如 609s vs 600s），ffprobe 时长精度波动可能让间隙跌破阈值而被误合并。对确认是独立多场的日期务必加入 `exclude_dates`（如 `"exclude_dates": ["2026-08-22"]`），不依赖阈值侥幸。

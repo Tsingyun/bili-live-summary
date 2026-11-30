@@ -115,6 +115,34 @@ def resolve_config_arg(args):
 # ---------------------------------------------------------------------------
 # 工具
 # ---------------------------------------------------------------------------
+def merge_session_titles(titles):
+    """同一场多段标题可能不同（直播中途改标题），去重保序后用 → 串联。
+
+    2026-12-01 用户规则：文件名与总结要体现标题更换。例：
+      ['陪你过周一！唱唱聊聊', '陪你过周一！玩奥日2！', '陪你过周一！玩奥日2！']
+      → '陪你过周一！唱唱聊聊→玩奥日2！'
+    只做相邻/全局去重，不改写标题文字；单段或标题全同则原样返回。
+    """
+    out = []
+    for t in (titles or []):
+        t = (t or '').strip()
+        if t and t not in out:
+            out.append(t)
+    if not out:
+        return ''
+    if len(out) == 1:
+        return out[0]
+    # 公共前缀折叠：多个标题共享的开头（如「陪你这个猪过周一！」）只写一次。
+    # 只在「前缀足够长且以标点/符号收尾」的自然边界折叠，避免把半个词切开。
+    prefix = os.path.commonprefix(out)
+    punct = '！!？?。·、：:～~—-「」『』【】[]()（） '
+    if len(prefix) >= 3 and prefix[-1] in punct:
+        rest = [t[len(prefix):] for t in out]
+        if all(rest):
+            return prefix + '→'.join(rest)
+    return '→'.join(out)
+
+
 def session_key(live_date, chain_index):
     ymd = live_date.strftime('%Y%m%d')
     return 'LOCAL-%s' % ymd if chain_index == 0 else 'LOCAL-%s-%d' % (ymd, chain_index + 1)
@@ -436,9 +464,12 @@ def scan_root_sessions(cfg, log):
         per_date_counter[ld] = idx + 1
         span_end = end_of[last['path']]
         crosses_midnight = any(f['live_date'] != ld for f in chain)
-        sessions.append({'live_date': ld, 'clean_title': first['title'], 'hour': first['hour'],
+        chain_titles = [f['title'] for f in chain]
+        merged_clean_title = merge_session_titles(chain_titles)
+        sessions.append({'live_date': ld, 'clean_title': merged_clean_title, 'hour': first['hour'],
                          'member_files': [f['path'] for f in chain], 'is_merged': len(chain) > 1,
                          'chain_index': idx, 'merged_src': None,
+                         'member_first_title': first['title'],
                          # date_seq = 该场次在「本日」内的序号，只用于生成 Word/TXT 标题；
                          # chain_index 可能会被 _next_free_key 顺延（避让旧占位），
                          # 两者必须分开，否则顺延会让标题凭空多出「（第2场）」。
@@ -582,6 +613,12 @@ def prepare_session(cfg, log, session):
         merged_dir = os.path.join(cfg['_dirs']['root'], 'merged')
     os.makedirs(merged_dir, exist_ok=True)
     first_base = re.sub(r'\.\w+$', '', os.path.basename(session['member_files'][0]))
+    # ★ 2026-12-01：直播中途换标题时，MP4 交付件名也要体现全部标题。
+    #   用合并标题（箭头串联）替换首段 basename 里旧的那一段标题。
+    clean = session.get('clean_title') or ''
+    first_title = session.get('member_first_title') or ''
+    if clean and first_title and clean != first_title and first_title in first_base:
+        first_base = first_base.replace(first_title, clean, 1)
     out_path = os.path.join(merged_dir, first_base + '.mp4')
 
     # 复用已有合并产物必须校验「时长接近各分段之和」，不能只看体积 >1MB。
