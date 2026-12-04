@@ -199,6 +199,10 @@ def main():
     ap.add_argument('--status', action='store_true', help='只打印上次运行结果')
     ap.add_argument('--source-only', action='store_true',
                     help='只做取源决策并打印（不下载/不跑管线/不写结果），用于自测验证')
+    ap.add_argument('--skip-source', action='store_true',
+                    help='跳过步骤0取源决策（仅定向补跑用：当天已有一场完成并删源时，'
+                         '判据器按全天累加会把已完成场次误判成缺口；完整性仍由管线'
+                         '步骤1.5护栏按会话时间窗校验，绝不拿残片出总结）')
     ap.add_argument('extra', nargs='*', help="透传给 daily_pipeline 的参数（放在 -- 之后）")
     args = ap.parse_args()
 
@@ -273,16 +277,28 @@ def main():
     # 再合并总结。决策器每次实时扫描，绝不沿用旧观察。
     # 下载只做一次（幂等），放在重试循环外；失败不写日级守卫 → 06:20 兜底重跑。
     ymd = _resolve_target_date(extra)
-    try:
+    if args.skip_source:
+        # ★ 定向补跑专用：同一天已有一场完成并删源时，判据器按「全天累加」
+        #   把已完成场次算成缺口 → 误判 DOWNLOAD → 会把本地残源隔离、从 rec
+        #   站重下全天。此时显式跳过步骤0，完整性交给管线步骤1.5护栏按会话
+        #   时间窗校验（cover_ratio），照样能拦截断、绝不拿残片出总结。
+        decision = {'action': 'SKIP', 'reason': 'skip_source',
+                    'detail': '显式跳过步骤0取源决策（定向补跑）；'
+                              '完整性由管线步骤1.5护栏按会话时间窗校验'}
         with open(log_path, 'a', encoding='utf-8', errors='replace') as lf:
-            plog = _make_plog(lf)
-            plog('[run_scheduled] 步骤0 取源决策，目标日期 %s' % ymd)
-            cfg = _load_cfg(workdir)
-            decision = _preflight_source(cfg, workdir, ymd, plog)
-    except Exception as e:
-        print('[run_scheduled] 取源决策异常：%s' % e)
-        decision = {'action': 'FAILED', 'reason': 'preflight_exception',
-                    'detail': str(e)}
+            _make_plog(lf)('[run_scheduled] 步骤0 已跳过（--skip-source）：%s'
+                           % decision['detail'])
+    else:
+        try:
+            with open(log_path, 'a', encoding='utf-8', errors='replace') as lf:
+                plog = _make_plog(lf)
+                plog('[run_scheduled] 步骤0 取源决策，目标日期 %s' % ymd)
+                cfg = _load_cfg(workdir)
+                decision = _preflight_source(cfg, workdir, ymd, plog)
+        except Exception as e:
+            print('[run_scheduled] 取源决策异常：%s' % e)
+            decision = {'action': 'FAILED', 'reason': 'preflight_exception',
+                        'detail': str(e)}
 
     if decision.get('action') == 'UNKNOWN':
         # 本地无源且 rec 站无场次（可能停播）：不下载、不空跑管线
