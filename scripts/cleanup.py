@@ -567,6 +567,12 @@ def purge_source_members(cfg, log, merged_path, member_files, date_iso, dry_run=
         if not p or not os.path.isfile(p):
             continue
         ap = os.path.abspath(p)
+        # ★ 2026-12-06：rec 补档落位的 MP4 既是「源」也是「交付件」（同一个文件）。
+        #   若它与合并产物 mp 同路径，删掉就等于删交付件——必须跳过。
+        if ap == mp:
+            if log:
+                log('[source] 源即交付件（rec 落位 MP4），保留不删：%s' % os.path.basename(ap))
+            continue
         parent = os.path.dirname(ap)
         if parent != root and os.path.dirname(parent) != root:
             if log:
