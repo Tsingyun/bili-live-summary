@@ -393,6 +393,19 @@ def scan_root_sessions(cfg, log):
             start = datetime.datetime(y, mo, dd, hh, mi, ss)
             files.append({'path': fp, 'start': start, 'live_date': live_date,
                           'title': title, 'hour': hh, 'fn': fn})
+    # ★ 2026-12-06：定向模式（BLS_ONLY_FILE）——只处理指定的一个源文件，
+    #   用于「同场分上下半场、先总结上半场保留源、之后合并」的场景。
+    #   只放行进 files 会天然绕过相邻段合并（chains 只剩该段），也不会被
+    #   另一半场「录制中」拖累整场跳过；其余文件本次完全忽略。
+    _only_file = os.environ.get('BLS_ONLY_FILE', '').strip()
+    if _only_file:
+        _before = len(files)
+        files = [f for f in files if f['fn'] == _only_file]
+        log('[monitor] 定向模式：只处理 %s（忽略其余 %d 个候选）'
+            % (_only_file, _before - len(files)))
+        if not files:
+            log('[monitor] 定向文件 %s 未在本地扫描到，本轮无产出' % _only_file, 'WARN')
+            return sessions
     if not files:
         return sessions
 
@@ -1639,7 +1652,13 @@ def main():
         # 补档失败则阻断该场（不写 done_dates、不出残稿），本轮以 1 退出，
         # 便于计划任务 06:20 兜底重跑。
         guard_cfg = cfg.get('local_completeness_guard') or {}
-        if bool(guard_cfg.get('enabled', True)) and to_process and not args.dry_run:
+        # ★ 2026-12-06 定向模式：只处理上半场时跳过完整性护栏——
+        #   上半场本来就不该跟 rec 站整场比覆盖率，否则必然判截断→误拉完整版。
+        #   完整性由后续「上下半场合并」时统一把关。
+        _only_file_mode = bool(os.environ.get('BLS_ONLY_FILE', '').strip())
+        _skip_guard = bool(os.environ.get('BLS_SKIP_GUARD', '').strip())
+        if (bool(guard_cfg.get('enabled', True)) and to_process and not args.dry_run
+                and not (_only_file_mode and _skip_guard)):
             ratio = float(guard_cfg.get('cover_ratio', CG.DEFAULT_COVER_RATIO))
             suspects = []
             for s in to_process:
@@ -1726,21 +1745,28 @@ def main():
                     if ok:
                         mark_local_done(st, cfg, s, fname)
                         done_sessions.append(s['live_date'].isoformat())
+                        # ★ 2026-12-06 定向模式（BLS_KEEP_SOURCE）：保留源 FLV，
+                        #   用于「先总结上半场、等下半场出来再合并」——合并还需要源。
+                        _keep_source = bool(os.environ.get('BLS_KEEP_SOURCE', '').strip())
                         # ★ 2026-11-17：合并 MP4 保留为交付件；源 FLV 在通过
                         #   「时长>=95% + 首尾可解码」校验后清零删除，省双份空间。
-                        try:
-                            if src and src.lower().endswith('.mp4'):
-                                cleanup.purge_source_members(
-                                    cfg, log, src, s['member_files'],
-                                    s['live_date'].isoformat(),
-                                    dry_run=args.dry_run)
-                            elif src and src.lower().endswith('.flv'):
-                                # 单段：MP4 已在步骤 3.5 产出并校验，写完成标记后删源。
-                                cleanup.purge_single_source(
-                                    cfg, log, src, s['live_date'].isoformat(),
-                                    dry_run=args.dry_run)
-                        except Exception as e:
-                            log('删除源分段异常（MP4 已保留，可手工清理）：%s' % e, 'WARN')
+                        if _keep_source:
+                            log('[保留源] 定向模式：保留源 FLV 供后续合并：%s'
+                                % (os.path.basename(src) if src else '?'))
+                        else:
+                            try:
+                                if src and src.lower().endswith('.mp4'):
+                                    cleanup.purge_source_members(
+                                        cfg, log, src, s['member_files'],
+                                        s['live_date'].isoformat(),
+                                        dry_run=args.dry_run)
+                                elif src and src.lower().endswith('.flv'):
+                                    # 单段：MP4 已在步骤 3.5 产出并校验，写完成标记后删源。
+                                    cleanup.purge_single_source(
+                                        cfg, log, src, s['live_date'].isoformat(),
+                                        dry_run=args.dry_run)
+                            except Exception as e:
+                                log('删除源分段异常（MP4 已保留，可手工清理）：%s' % e, 'WARN')
                 except KeyboardInterrupt:
                     raise                      # 优雅退出信号：交给外层 finally 收尾
                 except Exception as ex:
