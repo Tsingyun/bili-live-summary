@@ -188,6 +188,17 @@ def _preflight_source(cfg, workdir, ymd, log):
         except Exception as e:
             decision['action'] = 'FAILED'
             decision['detail'] = '录播站下载异常：%s' % e
+    # ★ 2026-12-06：rec 落位的是无损 MP4（后缀反转规则下管线不认），
+    #   记下落位文件名交给管线精确放行（BLS_REDOCK_MP4），否则空转。
+    if decision.get('action') != 'FAILED' and root and os.path.isdir(root):
+        stamp = ymd.replace('-', '')
+        cands = [f for f in os.listdir(root)
+                 if f.lower().endswith('.mp4') and stamp in f
+                 and f.startswith('录制-') and '.part' not in f.lower()]
+        if cands:
+            landed = max(cands, key=lambda f: os.path.getmtime(os.path.join(root, f)))
+            decision['redock_mp4'] = landed
+            log('[取源] rec 落位 MP4 交棒管线：%s' % landed)
     return decision
 
 
@@ -329,6 +340,12 @@ def main():
                 # 标记触发来源：管线据此在用量汇报里写「计划任务」而不是「手动」
                 _env = dict(os.environ)
                 _env['BLS_TRIGGER'] = 'scheduled'
+                # rec 落位 MP4 精确文件名 → 管线扫描额外放行这一个（低画质/缺源补档场景）
+                _redock = (decision.get('redock_mp4') or '').strip()
+                if _redock:
+                    _env['BLS_REDOCK_MP4'] = _redock
+                else:
+                    _env.pop('BLS_REDOCK_MP4', None)
                 p = subprocess.run(plan, stdout=lf, stderr=subprocess.STDOUT,
                                    timeout=max(60, args.max_minutes) * 60, env=_env)
                 rc = p.returncode

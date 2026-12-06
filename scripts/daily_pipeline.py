@@ -328,6 +328,10 @@ def scan_root_sessions(cfg, log):
     同时过滤：已处理（state 占位 / TXT 命中）、正在录制中（不稳定）的文件。
     """
     sessions = []
+    # ★ 2026-12-06：步骤0 rec 补档落位 MP4 后指定的待处理文件名（精确匹配）。
+    _REDOCK_MP4 = os.environ.get('BLS_REDOCK_MP4', '').strip()
+    if _REDOCK_MP4:
+        log('[monitor] rec 落位 MP4 兜底放行：%s' % _REDOCK_MP4)
     local_root = (cfg.get('local') or {}).get('root') or ''
     if not local_root or not os.path.isdir(local_root):
         log('[monitor] 本地根目录未配置或不存在（config.local.root=%s），跳过本地监测' % local_root, 'WARN')
@@ -353,7 +357,12 @@ def scan_root_sessions(cfg, log):
             fp = os.path.join(scan_d, fn)
             if not os.path.isfile(fp):
                 continue
-            if not fn.lower().endswith(LOCAL_SOURCE_EXT):
+            # ★ 2026-12-06：rec 站补档落位的是无损 MP4（rec_fetch_date 命名），
+            #   后缀反转规则下不会当成源 → 管线空转。步骤0 落位成功后用环境变量
+            #   BLS_REDOCK_MP4 精确指定该文件名，此处额外放行这**一个** MP4。
+            #   只认精确文件名（不是所有 MP4），11-29 的同名双段防护继续有效。
+            mp4_ok = bool(_REDOCK_MP4) and fn == _REDOCK_MP4 and fn.lower().endswith('.mp4')
+            if not mp4_ok and not fn.lower().endswith(LOCAL_SOURCE_EXT):
                 continue
             low = fn.lower()
             # 排除压缩/合并产物及其半成品（2026-09-26 修复）：
