@@ -393,16 +393,18 @@ def scan_root_sessions(cfg, log):
             start = datetime.datetime(y, mo, dd, hh, mi, ss)
             files.append({'path': fp, 'start': start, 'live_date': live_date,
                           'title': title, 'hour': hh, 'fn': fn})
-    # ★ 2026-12-06：定向模式（BLS_ONLY_FILE）——只处理指定的一个源文件，
+    # ★ 2026-12-06：定向模式（BLS_ONLY_FILE）——只处理指定的源文件，
     #   用于「同场分上下半场、先总结上半场保留源、之后合并」的场景。
-    #   只放行进 files 会天然绕过相邻段合并（chains 只剩该段），也不会被
-    #   另一半场「录制中」拖累整场跳过；其余文件本次完全忽略。
+    #   只放行进 files 会天然绕过相邻段合并，也不会被另一半场「录制中」
+    #   拖累整场跳过；其余文件本次完全忽略。
+    #   2026-12-07：支持逗号分隔的多个文件名，用于下半场+跨午夜尾巴作为一场处理。
     _only_file = os.environ.get('BLS_ONLY_FILE', '').strip()
     if _only_file:
+        _wanted = set(x.strip() for x in _only_file.split(',') if x.strip())
         _before = len(files)
-        files = [f for f in files if f['fn'] == _only_file]
-        log('[monitor] 定向模式：只处理 %s（忽略其余 %d 个候选）'
-            % (_only_file, _before - len(files)))
+        files = [f for f in files if f['fn'] in _wanted]
+        log('[monitor] 定向模式：只处理 %d 个指定文件（忽略其余 %d 个候选）：%s'
+            % (len(files), _before - len(files), ', '.join(sorted(os.path.basename(f['path']) for f in files))))
         if not files:
             log('[monitor] 定向文件 %s 未在本地扫描到，本轮无产出' % _only_file, 'WARN')
             return sessions
