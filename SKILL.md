@@ -216,6 +216,12 @@ python scripts/source_decider.py --config <cfg> --date YYYY-MM-DD --json
 - 下半场定向总结用 3 个环境变量（pending 直接跑 `daily_pipeline.py`，**不走 run_scheduled 步骤0**）：`BLS_ONLY_FILE=<basename[,basename2,...]>`（只放行指定文件、逗号分隔支持下半场+跨午夜尾巴一场；绕开相邻段合并、不被"录制中"拖累）、`BLS_KEEP_SOURCE=1`（保留源供合并、跳过 purge）、`BLS_SKIP_GUARD=1`（跳过完整性护栏，半场不该跟 rec 整场比覆盖率）。占位 key 自动顺延 `-2`/`-3`，互不覆盖。
 - 合并整合（工作区 `_merge_1206_evening.py` 为模板）：① `merge_flvs()` 三段无损 concat → 完整 MP4（校验时长≥95%+首尾解码；注意会覆盖同名旧单段 MP4）；② 两份 TXT 合并，**下半场时间戳 +上半场时长偏移**；③ Word 删两个 H2、写一个合并 H2（概要拼接、时长=整场、来源=完整MP4、正文时间戳偏移），整合后必须 `SG.normalize_outline_levels(doc)` 补大纲；④ 原文DOCX 用 `transcript_docx.build_docx()` 重建；⑤ state 两占位合一 `merged=true/parts=3`。收尾把三段源 FLV + 下半场中间 MP4 移入回收站（可恢复），Word 整合前先 `.bak`。
 
+**★ 直播进行中「先抓已录好的分段」（2026-12-07 新增）**：用户要求直播还没结束时先把能下的录下来、**不合并**时，用 `scripts/rec_fetch_partial.py --date YYYY-MM-DD --config <cfg>`：
+- 逐段下载 → 逐段 `ffprobe` 校验可读 → 改名为录制器格式 `录制-<uid>-<原rec名>.flv` **直接落录播根目录**；**不 concat、不产出 mp4、不跑管线**。
+- 幂等且省流量：本地该段大小 ≥ 站点 99% → 跳过下载；**偏小（上次抓的是直播中快照）→ 把它 copy 成 `.part` 当断点续传基座，只补差额**（byte-exact 前缀，已验证 3.10G→3.90G 续传后末尾 pts 正好 1:00:04）；末段仍在写、下载不收敛时退化为「收下已抓到的 .part」。
+- ★ 坑：直播中段的 `format=duration` 是 FLV 元数据旧值（会一直显示快照时刻的时长），**判断是否补齐要用最后一个 packet 的 `pts_time`**：`ffprobe -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 <f> | tail -1`。
+- 直播结束后照常走合并/总结；同一命令再跑一遍即可把末段补齐到最新。
+
 ### 缺失录播自动检查 + 三级备份补档（2026-09-05 新增）
 
 **目标**：不漏任何一场直播。即使本地录制器没录上、或换机器没录，只要 rec.darkpy.cn 或 B站
