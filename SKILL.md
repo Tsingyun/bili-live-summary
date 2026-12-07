@@ -220,6 +220,12 @@ python scripts/source_decider.py --config <cfg> --date YYYY-MM-DD --json
 - 逐段下载 → 逐段 `ffprobe` 校验可读 → 改名为录制器格式 `录制-<uid>-<原rec名>.flv` **直接落录播根目录**；**不 concat、不产出 mp4、不跑管线**。
 - 幂等且省流量：本地该段大小 ≥ 站点 99% → 跳过下载；**偏小（上次抓的是直播中快照）→ 把它 copy 成 `.part` 当断点续传基座，只补差额**（byte-exact 前缀，已验证 3.10G→3.90G 续传后末尾 pts 正好 1:00:04）；末段仍在写、下载不收敛时退化为「收下已抓到的 .part」。
 - ★ 坑：直播中段的 `format=duration` 是 FLV 元数据旧值（会一直显示快照时刻的时长），**判断是否补齐要用最后一个 packet 的 `pts_time`**：`ffprobe -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 <f> | tail -1`。
+- ★★ **续传补差额后的 FLV：包时间戳正确，但容器头 `onMetaData.duration` 仍是旧快照值**（2026-12-08 事故）。直接拿去 concat / 走管线会连锁出事：
+  1. concat 按元数据算段偏移 → 产物**时间轴被压缩**（12-07 实测少 2896s，字节全在、内容重叠，duration 报 4:38:39 而实测 5:26:55）
+  2. 场次归属按短时长算间隙（742s > `max_gap_sec`=600）→ **同一场被拆成 2 场**
+  3. 完整性护栏按场次比覆盖率 → 51%/7% → 判截断 → **把源隔离到 `quarantine/<date>`**（保留不删，可原样移回）
+- **修法**：合并/总结前先逐段比对 `format=duration` 与末尾 `pts_time`，不一致就 `ffmpeg -y -i seg.flv -c copy -f flv fixed.flv` **重封装为 FLV 修头**（实测 2862→3604.198），再让**全部段统一 FLV 容器** concat 出 MP4（12-07 实测误差 0.0s）。
+- **★★ 混容器禁令**：把失真段 remux 成 **MP4** 再与其余 FLV 混合 concat → time_base 冲突，**PTS 放大 6.4 倍**（19615s→125547s）。concat 输入必须统一 FLV。
 - 直播结束后照常走合并/总结；同一命令再跑一遍即可把末段补齐到最新。
 
 ### 缺失录播自动检查 + 三级备份补档（2026-09-05 新增）
