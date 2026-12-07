@@ -212,6 +212,10 @@ python scripts/source_decider.py --config <cfg> --date YYYY-MM-DD --json
 - ★ 2026-12-05 同日多场：判据器按**目标日期全天累加** rec 场次，若当天已有一场完成并删源（如 12-04 下午场 119min），再补晚间场时会把已完成场次算成缺口 → 误判 `DOWNLOAD` → 隔离本地完整源、重下全天。此时定向补跑加 `--skip-source`（放在 `--` **之前**）跳过步骤0，完整性交给管线步骤1.5护栏按**会话时间窗**校验（`check_local_completeness(local_span=...)`，只认同场，实测 447/447=100%）。**仅限定向补跑用**；日常 04:20 无此开关、判据照常生效。占位 key 自动顺延（`LOCAL-<date>-2`），同日两场 Word 小节互不覆盖。
 - 验证用：`python run_scheduled.py --source-only [-- --date YYYY-MM-DD]` 只打印决策、不下载不跑管线。
 
+**★ 2026-12-07 同场临时拆分（先总结上半场→录完补下半场→合并）**：多段 FLV 标题相同、间隙仅几秒 = 录制器临时拆分（默认会被合并判定为一场），不是两场。04:20 任务因 `done_dates` 已含该日会 `already_done_date` 跳过，**不会自动补下半场**，须会话内定向补跑。**优先复用已有总结、绝不重跑整场**：
+- 下半场定向总结用 3 个环境变量（pending 直接跑 `daily_pipeline.py`，**不走 run_scheduled 步骤0**）：`BLS_ONLY_FILE=<basename[,basename2,...]>`（只放行指定文件、逗号分隔支持下半场+跨午夜尾巴一场；绕开相邻段合并、不被"录制中"拖累）、`BLS_KEEP_SOURCE=1`（保留源供合并、跳过 purge）、`BLS_SKIP_GUARD=1`（跳过完整性护栏，半场不该跟 rec 整场比覆盖率）。占位 key 自动顺延 `-2`/`-3`，互不覆盖。
+- 合并整合（工作区 `_merge_1206_evening.py` 为模板）：① `merge_flvs()` 三段无损 concat → 完整 MP4（校验时长≥95%+首尾解码；注意会覆盖同名旧单段 MP4）；② 两份 TXT 合并，**下半场时间戳 +上半场时长偏移**；③ Word 删两个 H2、写一个合并 H2（概要拼接、时长=整场、来源=完整MP4、正文时间戳偏移），整合后必须 `SG.normalize_outline_levels(doc)` 补大纲；④ 原文DOCX 用 `transcript_docx.build_docx()` 重建；⑤ state 两占位合一 `merged=true/parts=3`。收尾把三段源 FLV + 下半场中间 MP4 移入回收站（可恢复），Word 整合前先 `.bak`。
+
 ### 缺失录播自动检查 + 三级备份补档（2026-09-05 新增）
 
 **目标**：不漏任何一场直播。即使本地录制器没录上、或换机器没录，只要 rec.darkpy.cn 或 B站
