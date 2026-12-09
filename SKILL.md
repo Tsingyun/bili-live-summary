@@ -1,11 +1,12 @@
 ---
 name: bili-live-summary
 description: |
-  B站直播录播全自动总结 skill（通用、配置驱动）。将「某位 B站主播合集的新录播」自动下载（多分P合并）、
-  FunASR 带时间轴转写、调用大模型按 30 分钟切块分步总结、追加写入月度 Word 文档。
+  B站直播录播全自动总结 skill（通用、配置驱动）。实时判定取源（本地 FLV 优先，缺 >5 分钟/低画质/无源才从 rec 站下载完整版），
+  多段无损合并或单段无损转封装为 MP4，FunASR-Nano 带时间轴转写、热词纠正、Qwen（魔搭）按 30 分钟切块分步总结，
+  每场交付三件套：追加月度 Word + 逐句原文 DOCX + 无损 MP4（不带 _merged、不压缩、不生成 MP3、不上传）。
   当用户要求「自动总结某个 B站主播的直播录播」「每天自动抓取并总结直播回放」
-  「把某个 B站合集做成定期总结」「定时把直播转文字加 AI 总结成 Word」时触发。
-  需要用户提供：B站合集 URL、AI API Key、主播名与观众名（用于总结人称）。
+  「把某个 B站合集做成定期总结」「定时把直播转文字加 AI 总结成 Word」「补跑某日录播」时触发。
+  需要用户提供：B站合集 URL、ModelScope（魔搭）API Key、主播名与观众名（用于总结人称）。
   本 skill 完全配置驱动、不含任何主播专有数据——每个主播用一个独立工作目录 + 一份 config.json 即可运行，零代码改动。
 agent_created: true
 ---
@@ -14,15 +15,34 @@ agent_created: true
 
 把「某位 B站主播合集里的新录播」变成「带时间轴的 Word 总结文档」，全流程无需人工干预。
 
-管道（**统一入口 `daily_pipeline.py`**，通用 skill、配置驱动）：**每天由自动化触发一次，先监测本地录播根目录（`config.local.root`）的新文件 → 有则本地转写总结 → 随后做「缺失录播检查」并按三级备份顺序补档（本地 → rec.darkpy.cn 第二备份 → B站第三）→ 每场总结后导出中质量 MP3 → 最后压成 ~5GB HEVC MP4 到「录播根目录/YYYY-MM-DD/」日期文件夹**。
+管道（**统一入口 `daily_pipeline.py`**，通用 skill、配置驱动）：**每天由 Windows 计划任务触发（`BiliLiveSummary_Daily`，04:20 主跑 / 06:20 兜底）→ 先 `source_decider.py` 实时判源（本地 FLV 优先，缺 >5 分钟 / 低画质 / 无源才下 rec 完整版）→ 已完成日期直接跳过 → 本地转写总结 → 每场交付三件套：月度 Word + 逐句原文 DOCX + FLV 无损转封装/合并的 MP4 → MP4 校验通过后清零删除源 FLV**。**不再导出 MP3、不再压缩、不上传**。
 
-全流程：监测本地根目录(flv/mp4) → FunASR 转写(带 `[HH:MM:SS]`) → 热词表纠正替换 → 大模型按 30 分钟切块逐块总结 → 追加写入月度 Word（每场分页 + 标题区分）→ 导出中质量 MP3 → 压缩 HEVC MP4 到「录播根目录/YYYY-MM-DD/」日期文件夹（**B站兜底下载的录播不压缩、原样保留 MP4**）。新增能力（2026-09-05）：**每日自动对照「实际直播日历」检查缺失日期**（rec站文件日期 ∪ 本地文件日期 ∪ B站标题日期），缺失的自动从 **rec.darkpy.cn（FLV 分段下载→无损合并→同一转录总结流程）→ B站** 顺序补档，全程幂等断点续跑，末尾输出逐日补档结论。
+全流程：实时判源 → 监测本地根目录(flv/mkv/mov) → FunASR(Nano) 带时间轴转写 → 热词表纠正替换 → 逐句原文 DOCX（步骤 2.5）→ 大模型按 30 分钟切块逐块总结 → 追加写入月度 Word（每场分页 + 标题区分）→ 单段 FLV 无损转封装 / 多段无损合并为 MP4（**无 `_merged` 后缀，落录播根目录，永久保留**）。新增能力（2026-09-05）：**每日自动对照「实际直播日历」检查缺失日期**（rec站文件日期 ∪ 本地文件日期 ∪ B站标题日期），缺失的自动从 **rec.darkpy.cn（FLV 分段下载→无损合并→同一转录总结流程）→ B站** 顺序补档，全程幂等断点续跑，末尾输出逐日补档结论。
 
 > 本 skill **完全配置驱动、零主播专有数据**：每个主播用一个独立「工作目录」（含各自 `config.json` / `state.json` / `hotwords.md` / `prompt_original.txt`），无需改任何代码即可套用任意新主播。脚本通过 `--workdir` / `--config` / 环境变量 `BILI_WORKDIR` / skill 内 `_workdir.json` 指针 这四级回退确定用哪份配置，**绝不在代码里写死主播信息**。
 
 > 历史脚本 `local_priority.py`（本地优先扫描）+ `run_pipeline.py`（B站管线）已被 `daily_pipeline.py` 取代，保留仅作参考，不要再在新自动化里调用。
 
 说明：下文 `SKILL_DIR` 指本 skill 的安装目录（即 `~/.workbuddy/skills/bili-live-summary`）；`WORKDIR` 指某个主播的工作目录（含其 `config.json`）。
+
+### ★ 当前交付契约速查（2026-12-09 定版，先读这条再看下文历史段落）
+
+| 项 | 当前规则 |
+|---|---|
+| 每场交付 | ① 月度 Word（`output.doc_dir`）② 逐句原文 DOCX（`transcript_docx.out_dir`）③ **无损 MP4**（录播根目录） |
+| 视频 | FLV `-c copy` 无损转封装（单段 `remux_single.py`）/ 多段 concat 合并；**文件名不带 `_merged`**；不压缩、无 `_compressed.mp4`；校验通过（>1MB + 时长≥源 95% + 首尾各解码 3 秒）后清零删源 FLV |
+| MP4 = 完成信号 | 每场必须有 MP4，MP4 落位即可视为跑完；MP4 一律视为交付件、不作源 |
+| **不导出 MP3** | `mp3_export.enabled=false`——不生成任何 16k/mono/64k 归档 MP3；历史 MP3 用户手动删的属故意删，不补 |
+| **不压缩 / 不上传** | `compress.enabled=false`；`upload.auto_enabled=false`（计划任务 Disabled、自动化 PAUSED） |
+| 模型 | Qwen-only：`build_rotator()` 在 `use_gemini=false` 时只返回魔搭 8 模型链，链首 `Qwen/Qwen3.5-397B-A17B`；Gemini 已弃用 |
+| ASR | `Fun-ASR-Nano-2512`（`transcribe.model="nano"`），`asr_batch_size_s=120`，批量返回数量不符自动整批回退逐段、不丢段 |
+| 自动入口 | Windows 计划任务 `BiliLiveSummary_Daily`（04:20 + 06:20 兜底）+ `BiliLiveSummary_Pending`（手动补跑）；WorkBuddy 自动化已 PAUSED |
+| 取源 | 每次实时 `ls` 录播根 + `source_decider.py`（0=LOCAL / 2=DOWNLOAD / 3=UNKNOWN）；本地缺 >5 分钟 / 低画质 / 无源才下 rec 完整版 |
+| 直播未结束 | `rec_fetch_partial.py` 先逐段抓已录好的、不合并；结束后再补尾段 → 修 FLV 头 → 合并总结 |
+| 已完成日期 | `done_dates` 闸门：已总结日期跳过取源/补档/管线（`--force` 才强制），防删源后重下 |
+| 运行汇报 | 每次末尾附模型名 / 调用次数 / token 表格，写 `logs/usage/usage_<时间戳>.md` |
+
+> 下文大量 MP3 / 压缩 / Gemini / `_merged` 段落均为**历史留档**（代码已兼容但默认关闭），以本表与上面「最终每场交付物」条为准。
 
 ## 何时使用
 - 用户要给某位 B站虚拟主播 / UP主的直播合集做「定期自动总结」
@@ -68,7 +88,7 @@ python SKILL_DIR/scripts/daily_pipeline.py --workdir "<工作目录>" --dry-run
 - **live_calendar**：实际开播日期日历：`sources`(默认 `["darkpy","local","bilibili"]`) / `danmakus_api`(可插拔，默认空则跳过 danmakus) / `uid`。
 - **bilibili**：B站兜底录播的处置（用户规则 2026-08-29）。`keep_mp4`（默认 `true`）= 跑完流程后**保留 B站录播的 MP4**，原样归档到「录播根目录/YYYY-MM-DD/」；`compress`（默认 `false`）= **不压缩**这类 MP4
 - **latest_mode.mode**：「最新录播」判定（见下）
-- **summarize**：`provider` / `model` / `use_gemini` / `modelscope_api_key` / `chunk_minutes`(30) / `streamer` / `audience` / `prompt_path`。
+- **summarize**：`provider` / `model` / `use_gemini` / `modelscope_api_key` / `chunk_minutes`(30) / `streamer` / `audience` / `prompt_path`（**2026-12 生产值**：`provider="modelscope"`、`model="Qwen/Qwen3.5-397B-A17B"`、`use_gemini=false`；链首见「大模型调用约定」）。
   **2026-11-25 起 `provider:"modelscope"`、`model:"Qwen/Qwen3.5-397B-A17B"`、`use_gemini:false`**（见下「大模型调用约定」）；Gemini 调用经常失败，已放弃，勿在生产配置里重新启用。`prompt_path` 指向的 prompt 文件支持 `{streamer}`/`{audience}` 占位符（运行时替换），无占位符则幂等保留字面内容，兼容既有 prompt。
 - **output**：`doc_dir`、`doc_name_pattern`（支持 `{streamer}`/`{year}`/`{month}`）、`font`
 - **transcript_docx**（★ 用户规则 2026-11-25）：每场录播总结后**单独生成一份逐段原文汇总 DOCX**，样式对标 `C:\Users\Tsing\DeskBox\文档\总结` 现有样例。`enabled`(默认 true) / `out_dir`(默认 `C:\Users\Tsing\DeskBox\文档\总结`) / `strip_prefix`(去掉录制器前缀，如 `录制-25788785-`)。
@@ -76,12 +96,12 @@ python SKILL_DIR/scripts/daily_pipeline.py --workdir "<工作目录>" --dry-run
   - ★ **正文必须一小段一小段**：严格按 TXT 的每一句独立成段，**绝不合并成长段、不加表格、不加额外标题样式或内容**。时间戳 `<1h` 用 `MM:SS`，超 1h 用 `H:MM:SS`。
   - 命名取录播源 basename（含录制器 HHMMSS-序号），与样例一致；**幂等**：目标已存在则跳过，`--force` 才覆盖。实现 `scripts/transcript_docx.py`（22 项自测），挂钩在 `daily_pipeline.py` 的 `process_video_source` 步骤 2.5（热词之后、AI 总结之前，用热词纠正后的 TXT）。
 - **paths**：`project_root` / `python` / `ffmpeg` / `ffprobe` / `aria2c` / `cookies`
-- **transcribe / cleanup**：推理参数与产物清理。`transcribe.asr_batch_size_s`（默认 120）= 2026-11-25 P0-2：VAD 段按目标音频秒数打包成一次 `generate(list)`，由 FunASR 内部动态组批，压平实测 5.5x~13.6x 耗时波动；0=退回逐段（仅 Nano 生效，SenseVoice 保持逐段）。批量返回数量不符/抛异常会自动整批回退逐段，绝不丢段。
+- **transcribe / cleanup**：推理参数与产物清理。**`transcribe.model="nano"` = Fun-ASR-Nano-2512（当前生产，无时间戳、必须走 VAD 回退、加载必须带 `vad_model`；裸 `generate` 偶发空返回需 `if not r: continue`）**。`transcribe.asr_batch_size_s`（默认 120）= 2026-11-25 P0-2：VAD 段按目标音频秒数打包成一次 `generate(list)`，由 FunASR 内部动态组批，压平实测 5.5x~13.6x 耗时波动；0=退回逐段（仅 Nano 生效，SenseVoice 保持逐段）。批量返回数量不符/抛异常会自动整批回退逐段，绝不丢段。
 - **hotwords**：转写后自动纠正（**固定流程「转写→热词→总结」的中间一环，勿跳过**）。`enabled:true` 时解析 `path`（默认用 skill 自带空模板 `SKILL_DIR/scripts/hotwords.md`）里的替换表，对 TXT/SRT 各做一遍替换再送 AI；`enabled:false` 关闭；`path` 可指向工作目录下的自定义替换表（相对路径以 WORKDIR 为基准）。改表立刻生效；改完用 `python scripts/hotwords.py --audit` 自检。
 - **标点清洗（冗余双标点）**：FunASR 的 VAD 分段兜底会在转写里叠出 `。，` `？，` `，。` `。？` 这类"句末终结符+句内连接符相邻"的冗余双标点。脚本在**写出 TXT/SRT 前**（`clean_segment_boundaries`）与**写 Word 前**（`clean_punctuation`，覆盖每块总结与概要）两处自动清洗——纯纠错不改语义，无需手动干预。若日后发现新双标点模式，改 `common.py` 的 `_RE_TERMINAL_CONN / _RE_CONN_TERMINAL` 即可。
 - **数字归一（规格数字中文读法→阿拉伯）**：FunASR 常把规格数字读成中文（`三零五零显卡`→`3050显卡`、`七十五赫兹`→`75Hz`、`八G`→`8G`）。脚本在**写出 TXT/SRT 前**（`normalize_numbers`）与**写 Word 前**（每块总结+概要各再做一遍）两处把"紧邻规格单位（显卡/GPU/Hz/赫兹/G/GB/寸/英寸/K/p/ti 等）的中国数字"转回阿拉伯，**仅对紧邻规格单位的读数生效，普通计数不动**，已是阿拉伯的文本幂等不受影响。若日后要增删单位，改 `common.py` 的 `_NUM_TRIGGERS` 即可。
 - **话题分隔符（横向分隔线）**：一场直播总结成一整段不易阅读。脚本在写完 Word 前，把全场总结合并后**调一次模型**识别话题边界（吃饭↔打游戏↔看电影等），在边界插入 `§SEP§` 标记并切分成多个话题块，相邻话题块之间写一条**灰色横线**（`add_horizontal_rule`，段落下边框）。实现：`summarize_gemini.py` 的 `segment_topics_with` + `append_section(topic_sep=True)`。config.json 的 `topic_separator.enabled=false` 可关闭（退回不分段）；模型若异常/改动了原文行则自动退回单块（不丢内容、不加线）。
-- **原始录播压缩（HEVC 归档）**：在「导出 MP3」之后，用 **NVIDIA NVENC HEVC(H.265)** 把原始录播压成更小归档副本（需 NVIDIA 独显；RTX 20 系+ 支持 `hevc_nvenc`，速度远快于 CPU）。目标体积由 `target_size_gb`（默认 5GB）做软上限，质量由 `cq`（默认 24，越小越清晰）保证。音频默认 `copy` 无损复用，设 `audio_mode="aac"` 则重编码 192k。实现：`scripts/compress_video.py` 的 `compress_video()`，已在 `daily_pipeline.py` 的 `process_video_source` 末尾调用。
+- ~~**原始录播压缩（HEVC 归档）**~~（**2026-11-29 起已停用，`compress.enabled=false`**；以下为历史留档，勿再启用）：~~在「导出 MP3」之后，用 **NVIDIA NVENC HEVC(H.265)** 把原始录播压成更小归档副本~~（需 NVIDIA 独显；RTX 20 系+ 支持 `hevc_nvenc`，速度远快于 CPU）。目标体积由 `target_size_gb`（默认 5GB）做软上限，质量由 `cq`（默认 24，越小越清晰）保证。音频默认 `copy` 无损复用，设 `audio_mode="aac"` 则重编码 192k。实现：`scripts/compress_video.py` 的 `compress_video()`，已在 `daily_pipeline.py` 的 `process_video_source` 末尾调用。
   - **输出位置**由 `compress.out_dir_mode` 控制：`date_subfolder`（**当前规则**，用户 2026-09-08 拍板 = 直接用日期文件夹）= 输出到「录播根目录/YYYY-MM-DD/」（源已在该日期目录则复用；文件名 `<原名>_compressed.mp4`）；`mp4_folder` / `mp4_date_folder`（2026-09-05/06 曾试用的 MP4/ 统一目录系列，**2026-09-08 起搁置**）；`next_to_source` = 输出到源文件旁。日期从文件名里的 8 位日期解析，自动跳过 UID 等非法日期串。
   - **是否删除原视频**由 `compress.replace_original` 控制（**本地录播与 rec站补档**）：`true` 时压缩成功且 ffprobe 校验通过后**一律直接永久删除原视频**（省空间，不进回收站/不备份/无需确认；`replace_mode` 已统一为 `delete`，用户 2026-08-28 选定，旧版 `recycle` 分支已废弃——本机回收站会堆积导致磁盘爆满）。设为 `false` 则只生成 `_compressed` 副本、保留原始。压缩失败都不会动原文件。幂等：目标已存在则跳过。rec站补档的源视频位于工作目录 `_darkpy/` 临时区，压缩成功后被同样规则删除（省盘），压缩失败则保留供下次续压。
   - **B站兜底录播：不压缩、保留 MP4**（用户规则 2026-08-29）：本地/rec站都没有当天录播而 B站有时，跑完流程后要留下 B站录播的 MP4。由 `bilibili.keep_mp4`（默认 `true`，归档到「录播根目录/YYYY-MM-DD/」）与 `bilibili.compress`（默认 `false`）控制。
@@ -165,9 +185,9 @@ gemini-4-hydrogen → gemini-3.8-flash → gemini-3.7-flash → gemini-3.6-flash
    完整原件默认保留；阈值 `mp3_export.split_over_mb`（0=关闭），历史大文件用 `--scan` 补切。
 5. ~~**压缩 HEVC MP4**（2026-11-29 起已停用，`compress.enabled=false`）~~：~~把视频压成 ~5GB 的 HEVC(H.265) MP4~~，按 `compress.out_dir_mode=date_subfolder` 输出到「录播根目录/YYYY-MM-DD/」日期文件夹（**当前规则**，用户 2026-09-08：不要 MP4/ 文件夹，直接用日期命名文件夹）；压缩成功后按 `compress.replace_mode` 处理原视频（`delete` = 直接永久删除）。**B站兜底录播跳过本步骤，原样保留 MP4。**
 
-**最终每场交付物（2026-11-29 用户规则，勿再回退）**：① AI 总结的 Word 文档（`output.doc_dir`，岁己 = `C:\Users\Tsing\DeskBox\文档`）② 逐句原文汇总 DOCX（`transcript_docx.out_dir`）③ **视频 = FLV 无损合并/转封装的 MP4**（交付件，落录播根目录、永久保留）。★ **MP4 = 任务完成信号**：多段场次在 `prepare_session` concat 合并、单段 FLV 由 `scripts/remux_single.py` 在总结写完后 `-c copy` 无损转封装（带 `_merged.mp4` 后缀、扫描器自动排除），**每场都必须有 MP4**，用户看到 MP4 即视为跑完。★ **不再压缩**（`compress.enabled=false`，无 `_compressed.mp4`）；★ **不再生成归档 MP3**（`mp3_export.enabled=false`，无 16k/mono/64k 成品 MP3）。下方 MP3 / 压缩段落均为历史留档，以本条为准。
+**最终每场交付物（2026-11-29 用户规则，勿再回退；2026-12-08 复核）**：① AI 总结的 Word 文档（`output.doc_dir`，岁己 = `C:\Users\Tsing\DeskBox\文档`）② 逐句原文汇总 DOCX（`transcript_docx.out_dir`）③ **视频 = FLV 无损合并/转封装的 MP4**（交付件，落录播根目录、永久保留）。★ **MP4 = 任务完成信号**：多段场次在 `prepare_session` concat 合并、单段 FLV 由 `scripts/remux_single.py` 在总结写完后 `-c copy` 无损转封装（**不带 `_merged` 后缀，落录播根目录；扫描器把 MP4 一律视为交付件、不作源**），**每场都必须有 MP4**，用户看到 MP4 即视为跑完。★ **不再压缩**（`compress.enabled=false`，无 `_compressed.mp4`）；★ **不再生成归档 MP3**（`mp3_export.enabled=false`，无 16k/mono/64k 成品 MP3）。下方 MP3 / 压缩段落均为历史留档，以本条为准。
 
-落地实现（已生效）：`daily_pipeline.py` 内置「根目录监测 + 本地总结 + 缺失补档(rec→B站) + MP3 + 压缩」+ 单实例锁 + 断点续跑（state 占位与 TXT/SRT 存在性判定）。手动运行：`python SKILL_DIR/scripts/daily_pipeline.py --workdir "<工作目录>" --dry-run` 只预览不处理。
+落地实现（已生效）：`daily_pipeline.py` 内置「实时判源 + 根目录监测 + 本地总结 + 缺失补档(rec→B站) + 逐句原文 DOCX + 无损 MP4 交付」+ 单实例锁 + 断点续跑（state 占位与 TXT/SRT 存在性判定）。MP3 / 压缩产物生成步骤已停用、不再调用。手动运行：`python SKILL_DIR/scripts/daily_pipeline.py --workdir "<工作目录>" --dry-run` 只预览不处理。
 
 > 踩过的坑：曾因本地脚本没真实执行、占位没写，导致次日自动化重复抓 B站、多花 token。根因：**「本地脚本写入 state 占位」才是跳过某场的唯一有效开关**。故自动化必须真实跑成功（看日志确认 `LOCAL-*` 占位已写入）后再依赖它。
 
@@ -195,7 +215,7 @@ python scripts/source_decider.py --config <cfg> --date YYYY-MM-DD --json
 # 退出码：0=LOCAL  2=DOWNLOAD  3=UNKNOWN
 ```
 三条 DOWNLOAD 判据（任一命中即下录播站完整版，--no-pipeline 落位后再跑管线）：
-1. `no_local_source` —— 本地该日期无任何源片段（排除 `_merged`/`_compressed`）；
+1. `no_local_source` —— 本地该日期无任何源片段（**MP4 一律视为交付件，源只认 flv/mkv/mov**，排除 `_compressed`）；
 2. `local_too_short` —— 本地合并时长 < rec 站同场跨度 − 5 分钟（`--max-diff-min` 可配）；
 3. `local_low_quality` —— 本地平均码率 < rec 站同场平均码率 × 0.6（`--quality-ratio` 可配）。这是用户 2026-11-24 新增规则：**本地只有低画质版本也要下完整版**。
 
@@ -275,11 +295,11 @@ python cleanup.py --sweep --aggressive  # 无视保留天数，清空全部临�
 
 **清理范围（白名单，只删中间产物）**：workdir 下的 `tmp/`（下载碎片、ASR 切块、一次性脚本）、
 `MP3/`（16k 单声道转写临时音频）、`logs/`、`backups/`、`__pycache__`、超期的 `TXT/`、`SRT/`、
-`merged/` 下**该场已完成总结**的 `_merged.mp4`，以及根目录的 `*.bak` 和孤儿 `.lock`/`.heartbeat`。
+根目录的 `*.bak` 和孤儿 `.lock`/`.heartbeat`（**MP4 是交付件，任何清扫都不删**；源 FLV 由 `purge_*` 在 MP4 校验通过后清零删除）。
 
 **绝不碰（黑名单）**：录播根目录（`local.root`）里的任何文件——压缩成品 MP4、源视频；
-`mp3_export.out_dir` 的归档 MP3（用户规则 2026-09-08 起与 Word 同目录）；`doc_dir` 的 Word 总结；`config.json` / `state.json` / `hotwords.md`。
-源视频只允许 `compress_video` 在「压缩成功且 ffprobe 校验通过」后删除。
+`doc_dir` 的 Word 总结与 `transcript_docx.out_dir` 的逐句原文 DOCX；录播根目录的 MP4 交付件；`config.json` / `state.json` / `hotwords.md`。
+源 FLV 只允许 `cleanup.purge_single_source` / `purge_source_members` 在「MP4 校验通过 + 日期在 done_dates」后清零删除。归档 MP3 步骤已停用。
 
 配置项（`config.json` 的 `cleanup` 段，天数按文件最后修改时间算，`-1` = 永久保留）：
 
@@ -295,19 +315,18 @@ python cleanup.py --sweep --aggressive  # 无视保留天数，清空全部临�
 | `disk_guard_gb` | 40 | D 盘剩余低于此值时，开跑前先强制清扫并告警 |
 | `sweep_on_start` / `sweep_on_finish` | true | 开跑前 / 结束后是否自动清扫 |
 | `merged_days` | -1 | 合并 MP4 保留天数（历史键，默认 -1 永久保留）；**合并产物是交付件，任何清扫都不删** |
-| `purge_merged_after_session` | true | 单场成功收尾时是否顺手释放该场合并产物 |
+| `purge_merged_after_session` | false | 历史键（默认不删合并 MP4；MP4 是交付件，任何清扫都不删）；源 FLV 由 `local_merge.delete_sources_after_verify` 在校验通过后清零删除 |
 
-### 合并 MP4 是交付件 + 校验后删源 FLV（2026-11-17 用户规则最终版）
+### 合并 MP4 是交付件 + 校验后删源 FLV（2026-11-17 定版，2026-11-29 去 `_merged` 后缀 + 加单段 remux）
 
-⚠️ **曾误解并已纠正**：早先把「取消压缩」理解成「合并产物也没用、总结完即删」，
-并把 `merged/` 里的合并产物清掉了。用户明确澄清：**取消的只是压缩（HEVC `_compressed.mp4`），
-不是合并**。多段 FLV 必须按顺序无损合并成一个**大小正常、可正常播放的 MP4**，作为交付件保留。
+⚠️ **曾误解并已纠正**：早先把「取消压缩」理解成「合并产物也没用、总结完即删」。用户明确澄清：**取消的只是压缩（HEVC `_compressed.mp4`），不是合并**。多段 FLV 必须按顺序无损合并成一个**大小正常、可正常播放的 MP4**，单段 FLV 也要 `remux_single.py -c copy` 转封装为 MP4——**每场必有 MP4 = 任务完成信号**，作为交付件永久保留。
 
 - 落位：`local_merge.merge_output=recording_root`（默认）→ 合并 MP4 直接写到**录播根目录**
-  `<local.root>/<首段basename>_merged.mp4`，跟源 FLV 放一起。保留 `_merged` 后缀至关重要——
-  扫描器的 `core.endswith('_merged')` 排除规则靠它避免把合并产物当成新录播重复处理。
+  `<local.root>/<首段basename>.mp4`（**2026-11-29 起不带 `_merged` 后缀**），跟源 FLV 放一起。
+  扫描器把 **MP4 一律视为交付件、不作源**（`daily_pipeline.LOCAL_SOURCE_EXT=('flv','mkv','mov')`、
+  `source_decider.SOURCE_EXT` 同样不含 mp4），不会把交付 MP4 当成新录播重复处理。
 - 保留：`cleanup.merged_days=-1`、`purge_merged_after_session=false`（默认）。
-  任何清扫（含 `--sweep`、`after_session(final=True)`）都**不删**合并 MP4。
+  任何清扫（含 `--sweep`、`after_session(final=True)`）都**不删**合并 MP4；同名 FLV 与 MP4 并存时按交付件处理，不会被当两段产出废稿。
 - 删源：`process_video_source()` 成功收尾后，主循环在 `mark_local_done()` 之后调
   `cleanup.purge_source_members()`（多段）或 `cleanup.purge_single_source()`（单段），
   **校验通过才清零删除该场源 FLV**，从而只占一份空间。
@@ -355,7 +374,7 @@ python cleanup.py --sweep --aggressive  # 无视保留天数，清空全部临�
 - 配置项（`config.json` 的 `local_merge`）：`enabled`(总开关) / `max_gap_sec`(连续判定间隙上限，默认 600) / `allow_overlap_sec`(允许的负间隙，默认 60) / `merge_output`(`recording_root`=合并产物落录播根目录，默认) / `delete_sources_after_verify`(默认 true：合并 MP4 校验通过后清零删除源 FLV 分段) / `keep_merged`(历史开关) / `exclude_dates`(日期列表，**显式强制不合并**)。
 - **单文件目录、或 `local_merge.enabled=false`** 时退化为旧行为（每目录取首个文件），不合并。
 - ⚠️ **临界风险**：若某日期多文件真实间隙只比 `max_gap_sec` 略大（如 609s vs 600s），ffprobe 时长精度波动可能让间隙跌破阈值而被误合并。对确认是独立多场的日期务必加入 `exclude_dates`（如 `"exclude_dates": ["2026-08-22"]`），不依赖阈值侥幸。
-- 复用：合并 MP4 永久保留（单场 15~25GB），重跑时直接复用（~4 分钟重编可省）。源 FLV 在校验通过后被删，但 Word / 归档 MP3 均在，已写占位(`LOCAL-*`)的场次仍会被跳过。
+- 复用：合并 MP4 永久保留（单场可达 10~20GB），重跑时直接复用（省去重编）。源 FLV 在 MP4 校验通过后被清零删除，但 Word / 逐句原文 DOCX 均在，已写占位(`LOCAL-*`)与 `done_dates` 的场次仍会被跳过（防删源后重下同一场）。
 - **外部依赖（显式声明）**：合并与时长探测强依赖 `paths.ffmpeg` / `paths.ffprobe`。
   缺失时日志会明确报「外部工具缺失」并说明后果——**ffprobe 缺失降级用 mtime；ffmpeg 缺失则该场跳过（不崩溃、不逐段总结）**，请检查 `config.paths` 后重跑。
 - ⚠️ **占位 key 冲突（2026-09-14 修）**：同一 `live_date` 可能残留旧占位（典型是跨午夜尾巴留下的 `merged_into` 占位）。
@@ -378,7 +397,7 @@ python cleanup.py --sweep --aggressive  # 无视保留天数，清空全部临�
 | `state.json` | `.part` + replace，并留 `.bak` | 主文件损坏时 `load_state` 自动回退 `.bak` |
 | 月度 docx（最贵重） | `.part` → `zipfile` 校验 → replace；被占用(WinError 5/32)时**退化原地覆写**，另留 `.bak` | 打不开时 `open_or_create` 回退 `.bak`，绝不静默新建 |
 | 合并 MP4 / 压缩 MP4 | `.part.mp4` → ffprobe 校验时长 → replace | **时长 ≥ 源/分段之和 95%**，否则删掉重做 |
-| 归档 MP3 | `.part` → ffprobe 校验时长 → replace | 时长 ≥ 源 98% |
+| ~~归档 MP3~~（已停用） | `.part` → ffprobe 校验时长 → replace | 时长 ≥ 源 98%（历史留档，2026-11-29 起不再导出） |
 | 转写 TXT/SRT | `.part` → replace | 切块转写有任一块为空 → **整场判失败**，不落盘 |
 
 > ⚠️ 为什么强调"复用判据"：旧代码只看「文件存在 + 体积 >1MB」。而压缩/合并是全程最耗时的
@@ -821,8 +840,7 @@ python daily_pipeline.py --date 2026-10-05
 - **月度文档会出现同一天两个章节**，且新章节 append 在旧章节之后 → 必须先删旧章节。
 - `drop_session` 的日期 token **必须同时给补零与不补零**两种（`2026年10月05日` / `2026年10月5日`），
   只写一种会静默 0 命中（`--dry-run` 报「章节命中 0 个」但不报错）→ 回归 [S1/S2] 锁住。
-- MP3 的真实落点是 `config.mp3_export.out_dir`（本机 = `C:\Users\Tsing\DeskBox\文档`），
-  **不是** `_dirs.mp3`（`D:\岁己直播自动总结\MP3` 常年是空的）——按 `_dirs.mp3` 找会漏。
+- ~~MP3 的真实落点~~（已停用，历史留档）：原为 `config.mp3_export.out_dir`（本机 = `C:\Users\Tsing\DeskBox\文档`），**不是** `_dirs.mp3`。2026-11-29 起不再导出 MP3，无需再找。
 - 磁盘参考：9.78 GB 素材补档峰值约需 20 GB（分段 + 合并双份），D 盘剩 60 GB 才敢开工。
 
 ## 硬约束（务必保持）

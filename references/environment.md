@@ -6,11 +6,16 @@
 - **FunASR ≥ 1.2**、**ModelScope ≥ 1.15**。
 - 纯 Python 依赖：`requests`、`python-docx`。
 
-首次运行会自动从 ModelScope 下载模型（SenseVoiceSmall + fsmn-vad + punc_ct-transformer），需联网。模型缓存默认在 `~/.cache/modelscope`。
+首次运行会自动从 ModelScope 下载模型：**Fun-ASR-Nano-2512**（`transcribe.model="nano"`，当前生产）+ `fsmn-vad`（Nano 无时间戳，必须加载 VAD 模型做时间戳回退），需联网。模型缓存默认在 `~/.cache/modelscope`。
+> Fun-ASR-Nano-2512 注意：`trust_remote_code=True`、`language="中文"` + `itn`；**加载必须带 `vad_model`**，否则异常被吞、整场 0 句；逐段 `generate` 偶发空返回需 `if not r: continue`；`asr_batch_size_s=120` 批量打包，数量不符自动整批回退逐段。
+> SenseVoiceSmall 为历史可选模型（仍保留代码兼容），生产已切换到 Nano。
 
 ## 系统二进制
 - **FFmpeg**：音频转码/切片必需，须在 PATH 或 config `paths.ffmpeg` 指定。
 - **aria2c**：16 线程加速下载；缺失则下载变慢甚至失败，强烈建议安装（可通过 winget/choco 安装）。
+- **NVIDIA GPU（强烈建议）**：FunASR 转写用 CUDA（PyTorch + cu130，实测 RTX 5070 Ti / CUDA 13.0）；无 GPU 回退 CPU 极慢。压缩（已停用）曾依赖 `hevc_nvenc`。
+- **NVIDIA GPU（强烈建议）**：FunASR 转写用 CUDA（PyTorch + cu130，实测 RTX 5070 Ti / CUDA 13.0）；无 GPU 回退 CPU 极慢。压缩（已停用）曾依赖 `hevc_nvenc`。
+- **NVIDIA GPU（强烈建议）**：FunASR 转写用 CUDA（PyTorch + cu130，实测 RTX 5070 Ti / CUDA 13.0）；无 GPU 回退 CPU 极慢。压缩（已停用）曾依赖 `hevc_nvenc`。
 - **B站 cookies**：Netscape 格式，路径填在 config `paths.cookies`。公开合集通常可无 cookies 拉列表，但下载音流可能需要登录态；建议配置。
 
 ## GPU 说明
