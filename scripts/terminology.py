@@ -167,6 +167,7 @@ PROTECT_TITLES = {
     '二十世纪少年', '三月的狮子', '四月是你的谎言', '一周的朋友', '六花的勇者',
     '九品芝麻官', '十万个冷笑话', '七武士', '十二国记', '三傻大闹宝莱坞',
     '一出好戏', '三悦有了新工作', '二哥来了怎么办', '五月之恋',
+    '卡罗尔与星期二',  # 作品名固有「二」，非序号（2026-12-13 误改为「卡罗尔与星期2」）
 }
 
 _TITLE_SEQ_RE = re.compile(r'《([^《》]{1,20}?)([一二三四五六七八九十两]{1,3})》')
@@ -241,7 +242,8 @@ def _fix_title_seq(text):
 
     def _rep(m):
         name, num = m.group(1), m.group(2)
-        if name in PROTECT_TITLES:
+        # 名单可按「完整标题」写（如《卡罗尔与星期二》），也可按正则捕获的作品名前缀写。
+        if name in PROTECT_TITLES or (name + num) in PROTECT_TITLES:
             return m.group(0)
         if any(h in name for h in _TITLE_KEEP_HINT):
             return m.group(0)
