@@ -153,10 +153,10 @@ def t_e_prompt():
     fams = {
         'gemini-3.8-flash': 'gemini',
         'Qwen/Qwen3.8-27B': 'qwen',
-        'Qwen/Qwen3.5-397B-A17B': 'qwen',
-        'ZhipuAI/GLM-5.2': 'glm',
+        'deepseek-ai/DeepSeek-V4-Pro-0813': 'deepseek',
+        'ZhipuAI/GLM-4.7-Flash': 'glm',
         'deepseek-ai/DeepSeek-V4.1-Flash-1017': 'deepseek',
-        'stepfun-ai/Step-3.7-Flash': 'step',
+        'MiniMax/MiniMax-M1-80k': 'ms',
     }
     for model, fam in fams.items():
         sp = build_system_prompt(base, model)
@@ -232,19 +232,19 @@ def t_h_build_rotator():
         check('H4 第 2 位=gemini-3.8-flash 上代主力（2026-11-22 hydrogen 加入后顺延）',
               rot2.models[1] == 'gemini-3.8-flash')
         # 快照式断言：链上增删模型时必须同步改这里，避免「改了链没验证」
-        check('H4b 第 3 位=魔搭最强 Qwen3.5-397B（hydrogen 加入后顺延）',
-              is_modelscope(rot2.models[2]) and '397B' in rot2.models[2])
-        check('H5 魔搭 8 模型在链（2026-11-08 收编 Qwen3.5-35B-A3B）',
-              sum(1 for m in rot2.models if is_modelscope(m)) == 8)
-        check('H6 链长 19（2026-11-22 加 gemini-4-hydrogen）',
-              len(rot2.models) == 19, len(rot2.models))
-        check('H6b 快速兜底 Qwen3.5-35B-A3B 在链尾区',
-              'Qwen/Qwen3.5-35B-A3B' in rot2.models[-3:])
+        check('H4b 第 3 位=魔搭链首 DeepSeek-V4-Pro-0813（2026-12-19 重排）',
+              rot2.models[2] == 'deepseek-ai/DeepSeek-V4-Pro-0813')
+        check('H5 魔搭 4 模型在链（2026-12-19 摘除全部下线模型）',
+              sum(1 for m in rot2.models if is_modelscope(m)) == 4)
+        check('H6 链长 15（2026-12-19 魔搭 4 + Gemini 11）',
+              len(rot2.models) == 15, len(rot2.models))
+        check('H6b 链尾轻量兜底 Qwen3.8-Flash-Next 在链上',
+              'Qwen/Qwen3.8-Flash-Next' in rot2.models)
         cfg2 = {'summarize': {'modelscope_api_key': 'mskey'}, '_workdir': '.'}
         rot3 = build_rotator(cfg2, log=lambda *_: None)
         check('H7 无 Gemini key → 纯魔搭链', isinstance(rot3, MultiProviderRotator)
               and all(is_modelscope(m) for m in rot3.models))
-        check('H7b 纯魔搭链 8 模型', len(rot3.models) == 8, len(rot3.models))
+        check('H7b 纯魔搭链 4 模型', len(rot3.models) == 4, len(rot3.models))
         check('H8 MS_MODELS 覆盖链上全部魔搭模型',
               all(m in MS_MODELS for m in rot2.models if is_modelscope(m)))
         # ★ 2026-11-25 新规则：use_gemini=false → 链上零 Gemini，从 Qwen 起步
@@ -252,13 +252,13 @@ def t_h_build_rotator():
         rot4 = build_rotator(cfg, log=lambda *_: None)
         check('H9 use_gemini=false → 全魔搭链', isinstance(rot4, MultiProviderRotator)
               and all(is_modelscope(m) for m in rot4.models))
-        check('H10 Qwen-only 链首=Qwen3.5-397B',
-              rot4.models[0] == 'Qwen/Qwen3.5-397B-A17B', rot4.models[:2])
-        check('H11 Qwen-only 链长 8', len(rot4.models) == 8, len(rot4.models))
-        check('H12 Qwen-only 无任何 Gemini 模型',
+        check('H10 魔搭专用链首=DeepSeek-V4-Pro-0813（2026-12-19）',
+              rot4.models[0] == 'deepseek-ai/DeepSeek-V4-Pro-0813', rot4.models[:2])
+        check('H11 魔搭专用链长 4', len(rot4.models) == 4, len(rot4.models))
+        check('H12 魔搭专用链无任何 Gemini 模型',
               not any(not is_modelscope(m) for m in rot4.models))
-        check('H13 Qwen-only 链尾=Qwen3.5-35B-A3B',
-              rot4.models[-1] == 'Qwen/Qwen3.5-35B-A3B')
+        check('H13 魔搭专用链尾=Qwen3.8-Flash-Next',
+              rot4.models[-1] == 'Qwen/Qwen3.8-Flash-Next')
         cfg['summarize'].pop('modelscope_api_key')
         try:
             build_rotator(cfg, log=lambda *_: None)
@@ -286,7 +286,7 @@ def t_j_usage():
     """[J] 用量账本：成功计数 + token 累计（双 provider 格式）+ 收尾汇报输出。"""
     print('[J] 用量账本与运行汇报')
     RG.reset_usage()
-    rot = make_rot(['gemini-3.8-flash', 'Qwen/Qwen3.5-397B-A17B'], backoff_transient=0.5)
+    rot = make_rot(['gemini-3.8-flash', 'deepseek-ai/DeepSeek-V4-Pro-0813'], backoff_transient=0.5)
 
     # J1 Gemini：usageMetadata 计入
     rot._post = lambda m, s, u: FakeResp(200, {
@@ -303,10 +303,10 @@ def t_j_usage():
     rot._post = lambda m, s, u: FakeResp(200, {
         'choices': [{'message': {'content': 'OK-M'}, 'finish_reason': 'stop'}],
         'usage': {'prompt_tokens': 4000, 'completion_tokens': 500, 'total_tokens': 4500}})
-    rot.models = ['Qwen/Qwen3.5-397B-A17B']
+    rot.models = ['deepseek-ai/DeepSeek-V4-Pro-0813']
     rot.down_until.clear()
     check('J2 魔搭调用返回正文', rot.call('sys', 'u', tag='[J2]') == 'OK-M')
-    rec2 = rot.usage.get('Qwen/Qwen3.5-397B-A17B') or {}
+    rec2 = rot.usage.get('deepseek-ai/DeepSeek-V4-Pro-0813') or {}
     check('J2b 魔搭 token 累计',
           rec2.get('in') == 4000 and rec2.get('out') == 500 and rec2.get('total') == 4500, str(rec2))
 

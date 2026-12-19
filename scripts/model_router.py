@@ -41,20 +41,19 @@ MS_BASE_URL = 'https://api-inference.modelscope.cn/v1'
 # extra 为请求体附加参数）
 # ---------------------------------------------------------------------------
 MS_MODELS = {
-    'Qwen/Qwen3.5-397B-A17B':          {'extra': {'enable_thinking': False}},
-    'Qwen/Qwen3.5-122B-A10B':          {'extra': {'enable_thinking': False}},
-    'Qwen/Qwen3.5-27B':                {'extra': {'enable_thinking': False}},
-    'Qwen/Qwen3.8-27B':                {'extra': {'enable_thinking': False}},
-    'Qwen/Qwen3.8-Flash-Next':         {'extra': {'enable_thinking': False}},
-    'ZhipuAI/GLM-5.2':                 {'extra': {'thinking': {'type': 'disabled'}}},
-    # DeepSeek 系为推理模型，思维链会吞噬输出预算，故给更大的 max_tokens（教训见 yami 项目）
-    # 2026-11-04 实测：无日期 ID 已 400 has no provider supported，
-    # 带日期版 -1017 实测 200 可用（仍为推理模型，思维链会吞输出预算，故加大 max_tokens）。
+    # ★ 2026-12-19 全量探活 + 真实转写基准重排：38 个模型仅 8 个可用；
+    #   Qwen3.5 全系 / GLM-5.2 / Kimi-K3.1-Pro / MiniMax-M3 / DeepSeek-V4-Flash /
+    #   Step 全系均 400 "no provider supported"（真下线，非偶发，勿再加回）。
+    #   基准结论：DeepSeek-V4-Pro-0813 综合最优（3/3、主语句号100%、字数达标56%、
+    #   12.1s、零违规）；V4.1-Flash-1017 最快 5.6s；Qwen3.8-27B 最稳。
+    # DeepSeek 系为推理模型，思维链吞噬输出预算 → 关闭思考 + 放大 max_tokens。
+    'deepseek-ai/DeepSeek-V4-Pro-0813': {'extra': {'thinking': {'type': 'disabled'}},
+                                         'max_tokens': 16384},
     'deepseek-ai/DeepSeek-V4.1-Flash-1017': {'extra': {'thinking': {'type': 'disabled'}},
                                              'max_tokens': 16384},
-    # 2026-11-08 收编：权威提示词 + 3 段真实转写评测 3/3 成功、平均 6.4s、零硬伤；
-    # Qwen 系沿用顶层 enable_thinking=false（实测无思维链泄漏），作链尾快速兜底。
-    'Qwen/Qwen3.5-35B-A3B':           {'extra': {'enable_thinking': False}},
+    'Qwen/Qwen3.8-27B':                {'extra': {'enable_thinking': False}},
+    # 链尾轻量兜底：实测 3/3 成功，偶有「禁用称谓」措辞，文风由 prompt 兜底约束。
+    'Qwen/Qwen3.8-Flash-Next':         {'extra': {'enable_thinking': False}},
 }
 
 # ---------------------------------------------------------------------------
@@ -62,25 +61,23 @@ MS_MODELS = {
 # 主用 = gemini-3.8-flash；任一 provider 整体故障时，另一 provider 仍能接管。
 # ---------------------------------------------------------------------------
 MODELS_MIXED = [
-    'gemini-4-hydrogen',              # ① 主用：3.8-flash 继任者（免费层/须 low thinking）
-    'gemini-3.8-flash',               # ② 上代主力：Gemini 最强 Flash
-    'Qwen/Qwen3.5-397B-A17B',         # ② 备份1：魔搭最强开源 MoE，文风契约 100% 合规
-    'Qwen/Qwen3.8-27B',               # ③ 备份2：Qwen3.8 中杯，实测段长合规 100%，与 ② 同级
-    'gemini-3.7-flash',               # ④ 上代旗舰 Flash
-    'ZhipuAI/GLM-5.2',                # ⑤ 备份3：智谱新一代旗舰
-    'gemini-3.6-flash',               # ⑥ 长期主力，实战验证
-    'Qwen/Qwen3.5-122B-A10B',         # ⑦ 备份4：魔搭次旗舰 MoE
-    'gemini-3.5-flash',               # ⑧ 3.x 中端
-    'deepseek-ai/DeepSeek-V4.1-Flash-1017',  # ⑨ 备份5：DeepSeek 新一代 Flash（思维已关）
-    'gemini-3-flash-preview',         # ⑩ Gemini 3 首发 Flash
-    'gemini-2.5-flash',               # ⑪ 稳定老将
-    'Qwen/Qwen3.5-27B',               # ⑫ 备份6：Qwen3.5 中杯
-    'gemini-3.5-flash-lite',          # ⑬ Lite 档（500 RPD）
-    'Qwen/Qwen3.8-Flash-Next',        # ⑭ 备份7：魔搭最快轻量档
-    'gemini-3.1-flash-lite',          # ⑮ Lite 档，响应最快
-    'Qwen/Qwen3.5-35B-A3B',           # ⑯ 备份8：链尾快速兜底（实测 6.4s／零硬伤）
-    'gemini-flash-latest',            # ⑰ 滚动别名兜底
-    'gemini-flash-lite-latest'        # ⑱ 滚动别名，最后一道保险
+    # ★ 2026-12-19 魔搭部分按实测重排；Gemini 部分仅作海外/代理环境的历史兼容
+    #   （大陆地区 Google 免费层报 "User location is not supported"，生产勿用）。
+    'gemini-4-hydrogen',              # ① 历史兼容：3.8-flash 继任者
+    'gemini-3.8-flash',               # ② 历史兼容：上代主力
+    'deepseek-ai/DeepSeek-V4-Pro-0813',        # ③ 魔搭链首：综合最优（12-19 实测）
+    'deepseek-ai/DeepSeek-V4.1-Flash-1017',    # ④ 魔搭次选：最快 5.6s
+    'Qwen/Qwen3.8-27B',               # ⑤ 魔搭第三：最稳、零违规
+    'gemini-3.7-flash',               # ⑥ 历史兼容
+    'gemini-3.6-flash',               # ⑦ 历史兼容
+    'Qwen/Qwen3.8-Flash-Next',        # ⑧ 魔搭链尾：轻量兜底（偶有禁用称谓）
+    'gemini-3.5-flash',               # ⑨ 历史兼容
+    'gemini-3-flash-preview',         # ⑩ 历史兼容
+    'gemini-2.5-flash',               # ⑪ 历史兼容
+    'gemini-3.5-flash-lite',          # ⑫ 历史兼容
+    'gemini-3.1-flash-lite',          # ⑬ 历史兼容
+    'gemini-flash-latest',            # ⑭ 历史兼容
+    'gemini-flash-lite-latest'        # ⑮ 历史兼容
 ]
 
 # 链变更留档（勿直接删历史教训）：
@@ -88,8 +85,17 @@ MODELS_MIXED = [
 #   同族 Step-3.5-Flash / Step-5-Preview 同样报错 → Step 家族无 provider 上线）。
 #   恢复办法：provider 回归后加回 MODELS_MIXED 并在 MS_MODELS 补 {'extra': {}}。
 # · 2026-11-08 全量探活 + 真实任务评测后「不收录」：ZhipuAI/GLM-5.3-Flash（长任务
-#   3/3 120s 超时）、moonshotai/Kimi-K3.1-Pro（带长提示词必 429）、
-#   deepseek-ai/DeepSeek-V4-Pro-0813（段落仅 60–90 字，文风契约合规率 9%）。
+#   3/3 120s 超时）、moonshotai/Kimi-K3.1-Pro（带长提示词必 429）。
+# · 2026-12-19 全量探活（38 模型仅 8 可用）+ 真实转写基准重排：
+#   - 摘除真下线（400 no provider supported，勿加回）：Qwen3.5 全系（397B/122B/
+#     27B/35B-A3B）、ZhipuAI/GLM-5.2、moonshotai/Kimi-K3.1-Pro、MiniMax/MiniMax-M3、
+#     deepseek-ai/DeepSeek-V4-Flash-0731 / DeepSeek-V4-Pro（无日期版）、stepfun 全系、
+#     nex-agi/Nex-N2.5-*（404）。Qwen3.5-397B 是 12-16/12-18 连续报错根因。
+#   - 链首从 Qwen3.5-397B 换为 deepseek-ai/DeepSeek-V4-Pro-0813（11-08 因旧提示词
+#     字数合规低被弃，12-19 用当前提示词重测达标 56% 为最高，零违规，综合最优）。
+#   - 不收录（探活 200 但质量不达标）：MiniMax-M1-80k（思维链+markdown 泄漏、
+#     37.6s）、Mistral-Large（输出不符契约）、Intern-S2-Preview（多次超时）、
+#     CompassJudger（评测模型）、XiYanSQL-QwenCoder（SQL 专用）。
 
 
 def is_modelscope(model):
@@ -320,8 +326,9 @@ class MultiProviderRotator(GeminiRotator):
 
 def build_rotator(cfg, log=print):
     """按配置构造总结用的模型路由器（daily_pipeline 唯一入口）。
-    · summarize.use_gemini=false（2026-11-25 生产默认）→ 只返回魔搭链 MODELS_MS_ONLY，
-      链首 Qwen3.5-397B，不再发起任何 Gemini 请求。
+    · summarize.use_gemini=false（生产默认）→ 只返回魔搭链 MODELS_MS_ONLY，
+      链首 deepseek-ai/DeepSeek-V4-Pro-0813（2026-12-19 实测综合最优），
+      不再发起任何 Gemini 请求。
     · use_gemini=true 且配置了 ModelScope key → 返回历史混合链 MODELS_MIXED（仅兼容/回退）。
     · 未配置 → 自动退化为纯 GeminiRotator（与旧行为完全一致）。
     · Gemini 与 ModelScope 都没有 key → 抛错（调用方按原有失败路径处理）。
@@ -343,7 +350,7 @@ def build_rotator(cfg, log=print):
     # ★ 2026-11-25：生产默认不走 Gemini。显式 use_gemini=false 时即使 config 里
     #   留着 Gemini key 也不用，避免任何请求打到 generativelanguage.googleapis.com。
     if not use_gemini:
-        log('  [Router] Qwen/魔搭专用降级链就绪：%d 模型（Gemini 已停用）'
+        log('  [Router] 魔搭专用降级链就绪：%d 模型（Gemini 已停用，链首 DeepSeek-V4-Pro-0813）'
             % len(MODELS_MS_ONLY))
         return MultiProviderRotator('', ms_key, proxy, list(MODELS_MS_ONLY), log=log,
                                     ms_max_per_model=int(s.get('modelscope_max_per_day', 200)),
@@ -357,7 +364,7 @@ def build_rotator(cfg, log=print):
                              thinking_level=s.get('thinking_level'))
 
     if not gkey:
-        ms_only = [m for m in MODELS_MIXED if is_modelscope(m)]
+        ms_only = list(MODELS_MS_ONLY)
         log('  [Router] 未配置 Gemini key，使用纯 ModelScope 降级链（%d 模型）' % len(ms_only))
         return MultiProviderRotator('', ms_key, proxy, ms_only, log=log,
                                     ms_max_per_model=int(s.get('modelscope_max_per_day', 200)),

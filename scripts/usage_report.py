@@ -139,10 +139,11 @@ def render(meta=None, usage=None):
     return '\n'.join(L) + '\n'
 
 
-# 主用模型（与 model_router.MODELS_MIXED[0] 一致；延迟读取避免循环导入）
+# 主用模型（生产链首 MODELS_MS_ONLY[0]，2026-12-19 起为 DeepSeek-V4-Pro-0813；
+#   延迟读取避免循环导入）
 try:
     import model_router as _MR
-    R_MODELS_PRIMARY = _MR.MODELS_MIXED[0]
+    R_MODELS_PRIMARY = _MR.MODELS_MS_ONLY[0]
 except Exception:                                    # pragma: no cover
     R_MODELS_PRIMARY = 'gemini-3.8-flash'
 

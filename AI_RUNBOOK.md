@@ -54,7 +54,7 @@
 | 交付三件套 | 月度 Word + 逐句原文 DOCX + 无损 MP4（不带 `_merged`、落录播根目录） |
 | MP3 / 压缩 / 上传 | 三者全部停用：`mp3_export.enabled=false` / `compress.enabled=false` / `upload.auto_enabled=false` |
 | MP4 = 完成信号 | 单段 `remux_single.py -c copy`、多段 concat；时长≥源 95% + 首尾解码后落位；校验通过清零删源 FLV |
-| 模型 | Qwen-only：`MODELS_MS_ONLY` 魔搭 8 模型链，链首 `Qwen/Qwen3.5-397B-A17B`；Gemini 弃用 |
+| 模型 | 魔搭专用：`MODELS_MS_ONLY` 魔搭 4 模型链，链首 `deepseek-ai/DeepSeek-V4-Pro-0813`（2026-12-19 实测综合最优）；Gemini 弃用 |
 | ASR | `Fun-ASR-Nano-2512`（`transcribe.model="nano"`），`asr_batch_size_s=120`，批量数量不符自动回退逐段 |
 | 自动入口 | Windows 计划任务 `BiliLiveSummary_Daily`（04:20+06:20）+ `BiliLiveSummary_Pending`（手动补跑）；WorkBuddy 自动化 PAUSED |
 | 会话内补跑 | 写 `logs/pending_run.json`（`argv` 必须含 `["--","--date",日期,"--force"]`）+ `Start-ScheduledTask BiliLiveSummary_Pending`；**长流程绝不 `run_in_background`**（Job Object 回收） |
@@ -217,7 +217,7 @@ prompt_original.txt    # 总结用的 system prompt
 |---|---|---|
 | `series` | `mid` / `series_id` | `1954091502` / `2609053`（B站合集，兜底用） |
 | `latest_mode` | `mode` | `latest_by_live_date`；`since_live_date=2026-08-09` 硬下限 |
-| `summarize` | `provider/model/use_gemini` | `modelscope` / `Qwen/Qwen3.5-397B-A17B` / `false`（Qwen-only，Gemini 弃用） |
+| `summarize` | `provider/model/use_gemini` | `modelscope` / `deepseek-ai/DeepSeek-V4-Pro-0813` / `false`（魔搭专用，Gemini 弃用） |
 | `summarize` | `streamer` / `audience` | `岁己` / `饼干岁`（总结人称，prompt 占位符用） |
 | `summarize` | `chunk_minutes` | `30`（**必须**按 30 分钟切块逐块发 AI） |
 | `summarize` | `prompt_path` | 可选；指向含 `{streamer}`/`{audience}` 占位符的 prompt 文件 |
@@ -240,12 +240,12 @@ prompt_original.txt    # 总结用的 system prompt
 > ★ **当前只有魔搭 Key**：`summarize.modelscope_api_key`（或环境变量 `MODELSCOPE_API_KEY`），国内直连、不走代理；单模型 200 次/日、RPM30。`summarize.api_key`（Gemini）已弃用、生产不读取。
 > Key 绝不硬编码进代码、绝不打印明文、绝不写日志。
 
-**模型降级链现状（2026-11-25 定版，Gemini 已弃用）**：`build_rotator()` 在 `use_gemini=false` 时**只返回 `MODELS_MS_ONLY`（魔搭 8 模型）**，链首 `Qwen/Qwen3.5-397B-A17B`：
-`Qwen3.5-397B` → `Qwen3.8-27B` → `Qwen3.5-122B-A10B` → `GLM-5.2` → `DeepSeek-V4.1-Flash-1017` → `Qwen3.5-27B` → `Qwen3.8-Flash-Next` → `Qwen3.5-35B-A3B`。
-Gemini key 仅留档不读；`MODELS_MIXED`（19 个混合链）只在显式 `use_gemini=true` 时作回退，生产勿开。
-**勿加回**：DeepSeek-V4-Pro-0813、GLM-5.3-Flash、Kimi-K3.1-Pro、Step 全系。
-魔搭单模型 200 次/日、RPM30；退避 transient 60s / 429 300s / dead 3600s；Qwen 系 `enable_thinking=false`。
-改链后必跑 `selftest_model_router.py`（H5/H6 是链长快照断言，增删模型要同步改）。
+**模型降级链现状（2026-12-19 实测重排，Gemini 已弃用）**：`build_rotator()` 在 `use_gemini=false` 时**只返回 `MODELS_MS_ONLY`（魔搭 4 模型）**，链首 `deepseek-ai/DeepSeek-V4-Pro-0813`：
+`DeepSeek-V4-Pro-0813` → `DeepSeek-V4.1-Flash-1017` → `Qwen3.8-27B` → `Qwen3.8-Flash-Next`。
+Gemini key 仅留档不读；`MODELS_MIXED`（15 个混合链）只在显式 `use_gemini=true` 时作回退，生产勿开。
+★ **2026-12-19 重排依据**：全量探活 38 个模型仅 8 个可用；Qwen3.5 全系（397B/122B/27B/35B-A3B）、GLM-5.2、Kimi-K3.1-Pro、MiniMax-M3、DeepSeek-V4-Flash/无日期 Pro、Step 全系、Nex-N2.5-* 均真下线或不可用，**勿加回**。DeepSeek-V4-Pro-0813 曾于 11-08 因旧提示词字数合规低被弃，12-19 用当前提示词重测达标 56% 为最高、零违规，故升为链首。
+魔搭单模型 200 次/日、RPM30；退避 transient 60s / 429 300s / dead 3600s；DeepSeek 系 `thinking={"type":"disabled"}` + `max_tokens=16384`，Qwen 系 `enable_thinking=false`。
+改链后必跑 `selftest_model_router.py`（H5/H6/H10/H11/H13 是链长/链首快照断言，增删模型要同步改）。
 
 ---
 
@@ -355,7 +355,7 @@ agent 回合结束 → 宿主运行时 `lifecycle:dispose` → 整棵进程树�
   （覆盖写，随时看最近一次）。**必须落文件**——计划任务已改静默启动，控制台看不见，只 `log()` 进
   `logs/YYYY-MM-DD.log` 等于没有汇报。正常完成 / Ctrl+C / 异常退出三条路径都会写。
   内容：触发方式（计划任务 or 手动）、起止时间与耗时、处理/跳过场次、逐模型 token 表、分 provider 汇总；
-  若链首 `Qwen/Qwen3.5-397B-A17B` 本次 0 次成功，会标一行「全程走降级链」。
+  若链首 `deepseek-ai/DeepSeek-V4-Pro-0813` 本次 0 次成功，会标一行「全程走降级链」。
   实现见 `scripts/usage_report.py`，管线内由 `_save_usage(locals(), 状态)` 调用。
   触发来源靠环境变量 `BLS_TRIGGER=scheduled`（`run_scheduled.py` 拉起时注入）。
 
@@ -425,5 +425,5 @@ agent 回合结束 → 宿主运行时 `lifecycle:dispose` → 整棵进程树�
 
 - **加新步骤**：在 `daily_pipeline.process_video_source` 里按顺序追加，保持「转写 → 热词 → 逐句原文 DOCX → 总结 → 无损 MP4」的先后（MP3 / 压缩已停用），且每步失败不应误删已完成的产物；步骤 1.5 完整性护栏在转写之前，勿移到后面。
 - **改压缩目标体积/质量**：只动 `config.json` 的 `compress.target_size_gb` / `cq`，无需改代码。
-- **换模型/换 provider**：当前生产走 `model_router.build_rotator()` 的 `MODELS_MS_ONLY`（魔搭 8 模型，链首 Qwen3.5-397B）；Gemini 已弃用、`MODELS_MIXED` 仅显式开启时作回退。增删模型后同步 `selftest_model_router.py` 的 H5/H6 快照断言。
+- **换模型/换 provider**：当前生产走 `model_router.build_rotator()` 的 `MODELS_MS_ONLY`（魔搭 4 模型，链首 DeepSeek-V4-Pro-0813）；Gemini 已弃用、`MODELS_MIXED` 仅显式开启时作回退。增删模型后同步 `selftest_model_router.py` 的 H5/H6/H10/H11/H13 快照断言。
 - **加新主播**：见第 9 节，复制整套 config（改 `series` / `streamer` / `audience` / `doc_dir`），`setup.py` 可向导生成；**代码不需要任何改动**。

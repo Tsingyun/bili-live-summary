@@ -34,7 +34,7 @@ agent_created: true
 | MP4 = 完成信号 | 每场必须有 MP4，MP4 落位即可视为跑完；MP4 一律视为交付件、不作源 |
 | **不导出 MP3** | `mp3_export.enabled=false`——不生成任何 16k/mono/64k 归档 MP3；历史 MP3 用户手动删的属故意删，不补 |
 | **不压缩 / 不上传** | `compress.enabled=false`；`upload.auto_enabled=false`（计划任务 Disabled、自动化 PAUSED） |
-| 模型 | Qwen-only：`build_rotator()` 在 `use_gemini=false` 时只返回魔搭 8 模型链，链首 `Qwen/Qwen3.5-397B-A17B`；Gemini 已弃用 |
+| 模型 | 魔搭专用：`build_rotator()` 在 `use_gemini=false` 时只返回魔搭 4 模型链，链首 `deepseek-ai/DeepSeek-V4-Pro-0813`（2026-12-19 实测综合最优）；Gemini 已弃用 |
 | ASR | `Fun-ASR-Nano-2512`（`transcribe.model="nano"`），`asr_batch_size_s=120`，批量返回数量不符自动整批回退逐段、不丢段 |
 | 自动入口 | Windows 计划任务 `BiliLiveSummary_Daily`（04:20 + 06:20 兜底）+ `BiliLiveSummary_Pending`（手动补跑）；WorkBuddy 自动化已 PAUSED |
 | 取源 | 每次实时 `ls` 录播根 + `source_decider.py`（0=LOCAL / 2=DOWNLOAD / 3=UNKNOWN）；本地缺 >5 分钟 / 低画质 / 无源才下 rec 完整版 |
@@ -88,8 +88,8 @@ python SKILL_DIR/scripts/daily_pipeline.py --workdir "<工作目录>" --dry-run
 - **live_calendar**：实际开播日期日历：`sources`(默认 `["darkpy","local","bilibili"]`) / `danmakus_api`(可插拔，默认空则跳过 danmakus) / `uid`。
 - **bilibili**：B站兜底录播的处置（用户规则 2026-08-29）。`keep_mp4`（默认 `true`）= 跑完流程后**保留 B站录播的 MP4**，原样归档到「录播根目录/YYYY-MM-DD/」；`compress`（默认 `false`）= **不压缩**这类 MP4
 - **latest_mode.mode**：「最新录播」判定（见下）
-- **summarize**：`provider` / `model` / `use_gemini` / `modelscope_api_key` / `chunk_minutes`(30) / `streamer` / `audience` / `prompt_path`（**2026-12 生产值**：`provider="modelscope"`、`model="Qwen/Qwen3.5-397B-A17B"`、`use_gemini=false`；链首见「大模型调用约定」）。
-  **2026-11-25 起 `provider:"modelscope"`、`model:"Qwen/Qwen3.5-397B-A17B"`、`use_gemini:false`**（见下「大模型调用约定」）；Gemini 调用经常失败，已放弃，勿在生产配置里重新启用。`prompt_path` 指向的 prompt 文件支持 `{streamer}`/`{audience}` 占位符（运行时替换），无占位符则幂等保留字面内容，兼容既有 prompt。
+- **summarize**：`provider` / `model` / `use_gemini` / `modelscope_api_key` / `chunk_minutes`(30) / `streamer` / `audience` / `prompt_path`（**2026-12 生产值**：`provider="modelscope"`、`model="deepseek-ai/DeepSeek-V4-Pro-0813"`、`use_gemini=false`；链首见「大模型调用约定」）。
+  **2026-12-19 起 `provider:"modelscope"`、`model:"deepseek-ai/DeepSeek-V4-Pro-0813"`、`use_gemini:false`**（见下「大模型调用约定」）；Gemini 大陆不可用（报 `User location is not supported`），已放弃，勿在生产配置里重新启用。`prompt_path` 指向的 prompt 文件支持 `{streamer}`/`{audience}` 占位符（运行时替换），无占位符则幂等保留字面内容，兼容既有 prompt。
 - **output**：`doc_dir`、`doc_name_pattern`（支持 `{streamer}`/`{year}`/`{month}`）、`font`
 - **transcript_docx**（★ 用户规则 2026-11-25）：每场录播总结后**单独生成一份逐段原文汇总 DOCX**，样式对标 `C:\Users\Tsing\DeskBox\文档\总结` 现有样例。`enabled`(默认 true) / `out_dir`(默认 `C:\Users\Tsing\DeskBox\文档\总结`) / `strip_prefix`(去掉录制器前缀，如 `录制-25788785-`)。
   - **只用 DOCX，不用其他格式**；标题样式「大标题」= `<录播basename>_原文`，段1 居中生成时间，之后严格「时间戳 / 正文 / 空行」循环，全部「等线(中文正文)」10pt。
@@ -106,10 +106,11 @@ python SKILL_DIR/scripts/daily_pipeline.py --workdir "<工作目录>" --dry-run
   - **是否删除原视频**由 `compress.replace_original` 控制（**本地录播与 rec站补档**）：`true` 时压缩成功且 ffprobe 校验通过后**一律直接永久删除原视频**（省空间，不进回收站/不备份/无需确认；`replace_mode` 已统一为 `delete`，用户 2026-08-28 选定，旧版 `recycle` 分支已废弃——本机回收站会堆积导致磁盘爆满）。设为 `false` 则只生成 `_compressed` 副本、保留原始。压缩失败都不会动原文件。幂等：目标已存在则跳过。rec站补档的源视频位于工作目录 `_darkpy/` 临时区，压缩成功后被同样规则删除（省盘），压缩失败则保留供下次续压。
   - **B站兜底录播：不压缩、保留 MP4**（用户规则 2026-08-29）：本地/rec站都没有当天录播而 B站有时，跑完流程后要留下 B站录播的 MP4。由 `bilibili.keep_mp4`（默认 `true`，归档到「录播根目录/YYYY-MM-DD/」）与 `bilibili.compress`（默认 `false`）控制。
 
-## 大模型调用约定（Qwen 优先，Gemini 已停用）
+## 大模型调用约定（魔搭专用，Gemini 已停用）
 
-★ **2026-11-25 用户规则**：Gemini 调用经常失败，**放弃 Gemini，生产链直接从 Qwen（魔搭）起步**。
-`build_rotator()` 见 `summarize.use_gemini=false` 时只返回 `MODELS_MS_ONLY`（8 个魔搭模型，链首 `Qwen/Qwen3.5-397B-A17B`）；config 里即使留着 Gemini key 也绝不读取、绝不发请求。
+★ **2026-11-25 用户规则**：Gemini 调用经常失败，**放弃 Gemini，生产链直接从魔搭起步**。
+★ **2026-12-19 实测重排**：全量探活 38 个模型仅 8 个可用（Qwen3.5 全系 / GLM-5.2 / Kimi / Step 全系均 400 `no provider supported` 真下线），再用真实转写基准（8 模型 × 3 片段）选出 `DeepSeek-V4-Pro-0813` 综合最优（主语句号 100%、字数达标 56%、12.1s、零违规），设为链首。
+`build_rotator()` 见 `summarize.use_gemini=false` 时只返回 `MODELS_MS_ONLY`（4 个魔搭模型，链首 `deepseek-ai/DeepSeek-V4-Pro-0813`）；config 里即使留着 Gemini key 也绝不读取、绝不发请求。
 历史混合链 `MODELS_MIXED` 只在显式 `use_gemini=true` 时作兼容/回退，生产默认勿开。
 
 `config.json` 的 `summarize` 应设：
@@ -117,7 +118,7 @@ python SKILL_DIR/scripts/daily_pipeline.py --workdir "<工作目录>" --dry-run
 ```json
 "summarize": {
   "provider": "modelscope",
-  "model": "Qwen/Qwen3.5-397B-A17B",
+  "model": "deepseek-ai/DeepSeek-V4-Pro-0813",
   "use_gemini": false,
   "modelscope_api_key": "<ModelScope API Key（或 MODELSCOPE_API_KEY 环境变量）>",
   "thinking_level": "low",
@@ -128,10 +129,12 @@ python SKILL_DIR/scripts/daily_pipeline.py --workdir "<工作目录>" --dry-run
 }
 ```
 
-### 魔搭降级链（生产默认，2026-11-25 起）
-链首 → 链尾：`Qwen3.5-397B-A17B` → `Qwen3.8-27B` → `Qwen3.5-122B-A10B` → `GLM-5.2`
-→ `DeepSeek-V4.1-Flash-1017` → `Qwen3.5-27B` → `Qwen3.8-Flash-Next` → `Qwen3.5-35B-A3B`。
-单模型 200 次/日、RPM30、国内直连（`trust_env=False`）；Qwen 系 `enable_thinking=false`。
+### 魔搭降级链（生产默认，2026-12-19 实测重排）
+链首 → 链尾：`DeepSeek-V4-Pro-0813` → `DeepSeek-V4.1-Flash-1017` → `Qwen3.8-27B` → `Qwen3.8-Flash-Next`。
+- ★ **链首换人**：`Qwen3.5-397B` 已真下线（400 `no provider supported`，是 12-16/12-18 连续报错根因），换为 `DeepSeek-V4-Pro-0813`（综合最优）。Qwen3.5 全系 / GLM-5.2 / Kimi-K3.1-Pro / Step 全系 / Nex-N2.5-* 全部摘除，**勿加回**。
+- DeepSeek 系推理模型关闭思维链：`thinking={"type":"disabled"}` + `max_tokens=16384`（防思维链吞输出预算）；Qwen 系 `enable_thinking=false`。
+- 不收录（探活 200 但质量不达标）：MiniMax-M1-80k（思维链+markdown 泄漏）、Mistral-Large（输出不符契约）、Intern-S2-Preview（超时）、CompassJudger（评测模型）、XiYanSQL-QwenCoder（SQL 专用）。
+- 单模型 200 次/日、RPM30、国内直连（`trust_env=False`）。
 
 ### 历史 Gemini 轮换顺序（仅 `use_gemini=true` 回退时参考，生产已停用）
 旁路重建 / 重跑脚本（`regen_gemini_v2.py`、`run_812.py`）使用 `GeminiRotator` 按下列顺序轮换，
@@ -157,14 +160,14 @@ gemini-4-hydrogen → gemini-3.8-flash → gemini-3.7-flash → gemini-3.6-flash
 > 已排除"当日用完"，故不收录。末尾两个 `*-latest` 为滚动别名，作永不失效兜底。
 
 `MODELS` 常量定义在 `regen_gemini_v2.py`，`run_812.py` 直接复用 `R.MODELS`，两处同步生效。
-`config.example.json` 与生产 `config.json` 的默认 `model` 已对齐为 `Qwen/Qwen3.5-397B-A17B`（2026-11-25）；下方 Gemini 历史描述只在 `use_gemini=true` 回退时适用。
+`config.example.json` 与生产 `config.json` 的默认 `model` 已对齐为 `deepseek-ai/DeepSeek-V4-Pro-0813`（2026-12-19）；下方 Gemini 历史描述只在 `use_gemini=true` 回退时适用。
 
 > **2026-11-22 实测补充**：`GET /v1beta/models` 确认 Gemini 4 四款（carbon/neon/hydrogen/argon）均已 GA
 > 且支持 generateContent。**仅 Hydrogen 有免费层**；Carbon/Neon/Argon 需付费，免费 key 调用会失败，
 > 故不进链。新模型上线初期高峰实测 503/超时较频繁，属暂时性高需求——退避机制（503→60s）会
 > 自动降级到 3.8-flash，不影响出活，勿因偶发 503 摘掉 hydrogen。
 
-> 补充（2026-11-25 更正）：`daily_pipeline.py` 走 `MR.build_rotator(cfg, log)`；生产 `use_gemini=false` → `MultiProviderRotator` + `MODELS_MS_ONLY`（纯魔搭链）。`summarize.model` 仅作链首记录，实际链以 `MODELS_MS_ONLY[0]` 起。下方 GeminiRotator 说明仅回退/旁路脚本适用。
+> 补充（2026-12-19 更新）：`daily_pipeline.py` 走 `MR.build_rotator(cfg, log)`；生产 `use_gemini=false` → `MultiProviderRotator` + `MODELS_MS_ONLY`（纯魔搭 4 模型链）。`summarize.model` 仅作链首记录，实际链以 `MODELS_MS_ONLY[0]` 起。下方 GeminiRotator 说明仅回退/旁路脚本适用。
 
 ## 5 步每日流程（统一入口 `daily_pipeline.py`）
 
@@ -587,7 +590,7 @@ powershell 是**控制台子系统程序**：Windows 会给每个这样的子进
 - 金句密度加硬红线自检（≥段数 60% 须删减），实测模型常犯「每段都配金句」。
 - 三份同步：`WORKDIR/prompt_original.txt`（生产生效）、`scripts/prompt_template.txt`（通用）、
   通用 skill `live-recording-summary/prompts/summarize.txt`（Yami）。
-- 小样实测（真实 30min 转录块，Qwen3.5-397B）：段均 163 → **195 字**、段落数 9 → 6（同样输入合并更多细节），
+- 小样实测（真实 30min 转录块，链首模型）：段均 163 → **195 字**、段落数 9 → 6（同样输入合并更多细节），
   具体台词/细节保留明显增加；未硬顶到 200+ 是因该块信息量本身有限，强行拉长有注水风险。
 - 顺带修复：`selftest_robustness.py` AA6-8 原先依赖 11-16 源 FLV，源段被合法合并删除后会误报失败；
   改为 ffmpeg `lavfi` 自合成 60s 样本，自检完全自包含，285 项全过。
