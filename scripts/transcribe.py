@@ -210,6 +210,9 @@ def _vad_fallback(model, audio_path, cfg, offset_sec, log):
     import soundfile as sf
     import re as _re
     _vad_fallback._errs = 0
+    # ★ 2026-12-27：CUDA 致命错早停计数器（避免 CUDA error: unknown error 时
+    #   把整场几十批 × 数十段全部空跑一遍才以 0 句失败，曾白耗 7 分钟）
+    _cuda_fail = {'n': 0, 'fatal': False}
     try:
         import torch as _torch
         device = 'cuda:0' if _torch.cuda.is_available() else 'cpu'
@@ -251,15 +254,25 @@ def _vad_fallback(model, audio_path, cfg, offset_sec, log):
                 #   判空后跳过，避免静默丢失的异常被误当成真实失败。
                 if not r:
                     return ''
+                _cuda_fail['n'] = 0
                 if kind == 'nano':
                     return (r[0].get('text', '') or '').strip()
                 return _re.sub(r'<\|[^|]+\|>', '', r[0].get('text', '') or '').strip()
             except Exception as e:
+                msg = '%s: %s' % (type(e).__name__, e)
+                # CUDA/显存致命错：连续 6 次直接早停，不把整场几十批空跑完
+                if ('CUDA' in msg or 'AcceleratorError' in msg
+                        or 'out of memory' in msg.lower()):
+                    _cuda_fail['n'] += 1
+                    if _cuda_fail['n'] >= 6:
+                        _cuda_fail['fatal'] = True
+                        raise RuntimeError('ASR CUDA 连续失败 %d 次，早停：%s'
+                                           % (_cuda_fail['n'], msg[:180]))
                 # 逐段 ASR 异常不再静默吞掉：前 3 次打印，便于排查（曾因 Nano 未带
                 # vad_model 导致 generate(numpy) 全段失败、整场 0 句却无报错）
                 if log and _vad_fallback._errs < 3:
                     try:
-                        log(f'  逐段 ASR 异常（跳过该段）：{type(e).__name__}: {e}', 'WARN')
+                        log(f'  逐段 ASR 异常（跳过该段）：{msg}', 'WARN')
                         _vad_fallback._errs += 1
                     except Exception:
                         pass
@@ -270,25 +283,47 @@ def _vad_fallback(model, audio_path, cfg, offset_sec, log):
 
             结果按输入顺序一一对应（inference_with_vad 的 results_ret_list 按 sample
             顺序 append，空语音也会返回一个 text='' 的占位），可直接 zip 回原时间段。
-            返回数量不符或抛异常时无条件回退逐段，绝不丢段。
+
+            ★ 2026-12-27 提速：FunASR 内部 VAD 对极短/静音段偶尔少返回 1~3 条
+              （日志常见「批量返回数量 48 != 输入 50」）。旧逻辑把整批（最多 64 段）
+              全部推倒逐段重跑，回退率 40~92% 时把批量加速吃光。现改为**二分拆批**：
+              只有含问题段的小批继续降级，其余仍走批量推理；最坏才落到单段 _one_text，
+              语义上仍不丢段。
             """
-            try:
-                rr = model.generate(input=[it[2] for it in items], cache={},
-                                    language='中文', itn=True,
-                                    batch_size_s=batch_sec,
-                                    batch_size_threshold_s=60,
-                                    disable_pbar=True)
-                if rr is None or len(rr) != len(items):
-                    raise ValueError('批量返回数量 %s != 输入 %d'
-                                     % (len(rr) if rr is not None else 'None', len(items)))
-                return [((x or {}).get('text', '') or '').strip() for x in rr]
-            except Exception as e:
-                if log:
-                    try:
-                        log(f'  批量 ASR 失败，回退逐段：{type(e).__name__}: {e}', 'WARN')
-                    except Exception:
-                        pass
-                return [_one_text(it[2]) for it in items]
+            def _try_batch(seg_items):
+                if _cuda_fail['fatal']:
+                    raise RuntimeError('ASR CUDA 连续失败，早停')
+                if len(seg_items) == 1:
+                    return [_one_text(seg_items[0][2])]
+                span = sum(len(it[2]) / 16000.0 for it in seg_items)
+                bs = max(20.0, min(batch_sec, span))
+                rr = None
+                try:
+                    rr = model.generate(input=[it[2] for it in seg_items], cache={},
+                                        language='中文', itn=True,
+                                        batch_size_s=bs,
+                                        batch_size_threshold_s=60,
+                                        disable_pbar=True)
+                except Exception as e:
+                    msg = '%s: %s' % (type(e).__name__, e)
+                    if ('CUDA' in msg or 'AcceleratorError' in msg
+                            or 'out of memory' in msg.lower()):
+                        _cuda_fail['n'] += 1
+                        if _cuda_fail['n'] >= 6:
+                            _cuda_fail['fatal'] = True
+                            raise RuntimeError('ASR CUDA 连续失败，早停：%s' % msg[:180])
+                    if log:
+                        try:
+                            log('  批量 ASR 异常，拆半重试：%s' % msg[:160], 'WARN')
+                        except Exception:
+                            pass
+                if rr is not None and len(rr) == len(seg_items):
+                    _cuda_fail['n'] = 0
+                    return [((x or {}).get('text', '') or '').strip() for x in rr]
+                mid = len(seg_items) // 2
+                return _try_batch(seg_items[:mid]) + _try_batch(seg_items[mid:])
+
+            return _try_batch(items)
 
         # ★ 2026-11-25 P0-2：实测同样约 4000 个 VAD 段，耗时 3043s(6.8x) 与
         #   1637s(13.6x) 相差近 2 倍，根因是逐段 generate 的固定开销被段数放大。
