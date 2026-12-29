@@ -55,7 +55,7 @@
 | MP3 / 压缩 / 上传 | 三者全部停用：`mp3_export.enabled=false` / `compress.enabled=false` / `upload.auto_enabled=false` |
 | MP4 = 完成信号 | 单段 `remux_single.py -c copy`、多段 concat；时长≥源 95% + 首尾解码后落位；校验通过清零删源 FLV |
 | 模型 | 魔搭专用：`MODELS_MS_ONLY` 魔搭 4 模型链，链首 `deepseek-ai/DeepSeek-V4-Pro-0813`（2026-12-19 实测综合最优）；Gemini 弃用 |
-| ASR | `Fun-ASR-Nano-2512`（`transcribe.model="nano"`），`asr_batch_size_s=120`，批量数量不符自动回退逐段 |
+| ASR | `Fun-ASR-Nano-2512` 新版（funasr 1.5.0，原生 token 时间戳），`caption_rows` 聚合成逐句；2026-12-29 起废弃 SenseVoice 与旧 VAD 二次切段 |
 | 自动入口 | Windows 计划任务 `BiliLiveSummary_Daily`（04:20+06:20）+ `BiliLiveSummary_Pending`（手动补跑）；WorkBuddy 自动化 PAUSED |
 | 会话内补跑 | 写 `logs/pending_run.json`（`argv` 必须含 `["--","--date",日期,"--force"]`）+ `Start-ScheduledTask BiliLiveSummary_Pending`；**长流程绝不 `run_in_background`**（Job Object 回收） |
 | 取源 | 每次实时 `ls` 录播根 + `source_decider.py`；缺 >5 分钟 / 低画质 / 无源才下 rec 完整版；rec 不可达但本地有源→LOCAL |
@@ -222,7 +222,7 @@ prompt_original.txt    # 总结用的 system prompt
 | `summarize` | `chunk_minutes` | `30`（**必须**按 30 分钟切块逐块发 AI） |
 | `summarize` | `prompt_path` | 可选；指向含 `{streamer}`/`{audience}` 占位符的 prompt 文件 |
 | `output` | `doc_dir` / `doc_name_pattern` | `C:\Users\Tsing\DeskBox\文档` / `岁己直播总结_{year}年{month}月.docx` |
-| `transcribe` | `model` / `asr_batch_size_s` | `nano`（Fun-ASR-Nano-2512，当前生产）/ `120`（VAD 段打包批量转写，数量不符自动回退逐段） |
+| `transcribe` | `model` / `nano_revision` / `batch_size_s` | `nano`（新版 Fun-ASR-Nano-2512 原生时间戳）/ `20f42c34…` / `120`（上限） |
 | `transcribe` | `chunk_hours_threshold` | `2`（>2h 音频先切块再转写，规避 FunASR VAD 截断；Nano 生产用 999=不切块，靠 VAD 分段） |
 | `hotwords` | `enabled` / `path` | `true` / `hotwords.md`（相对工作目录）。**固定流程「转写→热词→总结」的第 2 步，勿跳过**：权威表在 `WORKDIR/hotwords.md`，改完立刻生效；改完跑 `python scripts/hotwords.py --audit` 查空转/冲突/危险级联 |
 | `mp3_export` | `enabled` | **`false`（2026-11-29 起不再导出 MP3）**；bitrate/ar/channels/out_dir 等为历史留档 |

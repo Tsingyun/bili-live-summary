@@ -3,9 +3,10 @@
 """
 阶段 3：FunASR 语音转文字，输出带时间轴的 TXT 与标准 SRT。
 
-模型：由 config.transcribe.model 选择 —— "nano"（默认，Fun-ASR-Nano-2512）
-或 "sensevoice"（SenseVoiceSmall + fsmn-vad + punc_ct-transformer）。
-首次运行自动从 ModelScope 下载对应权重。
+模型：Fun-ASR-Nano-2512 新版权重（含 86 个 CTC 张量、原生 token 时间戳）
++ funasr 1.5.0，一次 generate 完成 VAD 切段、ASR 与 CTC 强制对齐。
+2026-12-29 起全面废弃 SenseVoiceSmall 与旧版 Nano 权重（无时间戳）。
+首次运行自动从 Hugging Face 下载对应权重（本地缓存优先）。
 超过阈值时长的音频自动切块转写并做时间轴偏移，避免显存溢出。
 
 用法:
@@ -88,6 +89,30 @@ def is_meaningful(t):
     return bool(t) and bool(re.sub(r'[\s' + re.escape(PUNCT) + r']', '', t))
 
 
+NANO_REPO = 'FunAudioLLM/Fun-ASR-Nano-2512'
+# 含 86 个已训练 CTC 张量的新版权重（model.pt SHA256 81fec861...ca499）
+NANO_REVISION = '20f42c348597488bb9f5a11f1bae073b6b14a440'
+VAD_MODEL = 'iic/speech_fsmn_vad_zh-cn-16k-common-pytorch'
+UNSPACED_SCRIPTS = ('CJK', 'HIRAGANA', 'KATAKANA', 'IDEOGRAPHIC',
+                    'FULLWIDTH', 'HALFWIDTH', 'THAI')
+
+
+def _nano_model_path(cfg, log):
+    """解析新版 Nano 权重目录：配置覆盖优先，否则用 HF 缓存/下载固定 revision。"""
+    override = cfg['transcribe'].get('nano_model_path')
+    if override and os.path.isdir(override):
+        return override
+    os.environ.setdefault('HF_HUB_DISABLE_PROXIES', '1')
+    os.environ.setdefault('HF_HUB_DISABLE_TELEMETRY', '1')
+    from huggingface_hub import snapshot_download
+    rev = cfg['transcribe'].get('nano_revision', NANO_REVISION)
+    return snapshot_download(
+        repo_id=NANO_REPO, revision=rev,
+        allow_patterns=['model.pt', 'config.yaml', 'configuration.json',
+                        'multilingual.tiktoken', 'Qwen3-0.6B/*'],
+        max_workers=4)
+
+
 def load_model(cfg, log):
     torch = init_torch(log)
     # ★ 2026-11-25 P0-2：固定 CPU 线程数，避免 PyTorch 按机器核数自起线程
@@ -110,281 +135,154 @@ def load_model(cfg, log):
         log('未检测到可用 GPU，退回 CPU（长音频会非常慢）', 'WARN')
 
     from funasr import AutoModel
-    kind = str(cfg['transcribe'].get('model', 'sensevoice')).lower()
-    cfg['_asr_kind'] = kind
-    if kind == 'nano':
-        # Fun-ASR-Nano-2512：0.8B（SenseVoice 编码器 + Qwen3-0.6B 解码器），
-        # 中文更准、官方主推、可持续维护。原生不保证返回时间戳（模型卡 TODO），
-        # 时间轴统一由独立 fsmn-vad 切段兜底（见 _vad_fallback）。
-        # ★ 必须带 vad_model：Nano 不带 vad_model 时 generate(numpy 切片) 会抛异常，
-        #   逐段 ASR 全部失败 → 0 句。带 vad_model 后单切片内部走 VAD→ASR 正常。
-        log('加载 FunASR 模型 (Fun-ASR-Nano-2512) ...')
-        model = AutoModel(
-            model='FunAudioLLM/Fun-ASR-Nano-2512',
-            trust_remote_code=True,
-            vad_model='iic/speech_fsmn_vad_zh-cn-16k-common-pytorch',
-            vad_kwargs={'max_single_segment_time': 30000},
-            device=device,
-            disable_update=True,
-        )
-        log('Fun-ASR-Nano-2512 加载完成')
-    else:
-        log('加载 FunASR 模型 (SenseVoiceSmall + VAD + PUNC) ...')
-        model = AutoModel(
-            model='iic/SenseVoiceSmall',
-            vad_model='iic/speech_fsmn_vad_zh-cn-16k-common-pytorch',
-            vad_kwargs={'max_single_segment_time': 30000},
-            punc_model='iic/punc_ct-transformer_zh-cn-common-vocab272727-pytorch',
-            device=device,
-            disable_update=True,
-        )
-        log('模型加载完成')
-    model._asr_kind = kind
+    path = _nano_model_path(cfg, log)
+    log('加载 FunASR 模型 (Fun-ASR-Nano-2512 原生时间戳) ...')
+    model = AutoModel(
+        model=path,
+        trust_remote_code=False,
+        vad_model=VAD_MODEL,
+        vad_kwargs={'max_single_segment_time': 30000},
+        device=device,
+        disable_update=True,
+    )
+    cfg['_asr_kind'] = 'nano'
+    model._asr_kind = 'nano'
+    log('Fun-ASR-Nano-2512 加载完成')
     return model
 
 
-_VAD_MODEL = None
+def caption_rows(items):
+    """将原生 Nano token 时间戳聚合成逐句（移植自官方 examples/quickstart.py）。
 
-def _get_vad_model(device, log):
-    """独立加载 VAD 模型（仅用于时间戳回退），进程内缓存一次。"""
-    global _VAD_MODEL
-    if _VAD_MODEL is None:
-        from funasr import AutoModel
-        _VAD_MODEL = AutoModel(
-            model='iic/speech_fsmn_vad_zh-cn-16k-common-pytorch',
-            device=device, disable_update=True)
-        if log:
-            try:
-                log('VAD 模型(独立)已加载，用于时间戳回退')
-            except Exception:
-                pass
-    return _VAD_MODEL
+    按标点、停顿、最长 5s / 42 字切分，时间戳完全来自 CTC 强制对齐，不估算；
+    聚合后按忽略空白的字符串与 token 流比对，确保不丢字。
+    """
+    import math
+    import unicodedata
 
-
-def _try_sentence_timestamp(model, audio_path, cfg, offset_sec, log):
-    """首选：funasr 原生 sentence_timestamp。失败或未产出时间戳则返回 []。"""
-    # Nano 原生不保证返回时间戳（官方模型卡 TODO），直接走 VAD 切段兜底
-    if getattr(model, '_asr_kind', 'sensevoice') == 'nano':
-        return []
-    try:
-        res = model.generate(
-            input=audio_path, cache={}, language='auto', use_itn=True,
-            batch_size_s=cfg['transcribe'].get('batch_size_s', 300),
-            ncpu=cfg['transcribe'].get('ncpu', 4),
-            merge_vad=True, merge_length_s=15, sentence_timestamp=True)
-    except Exception as e:
-        if log:
-            try:
-                log(f'sentence_timestamp 失败（{e}），回退 VAD 分段', 'WARN')
-            except Exception:
-                pass
-        return []
-    if not res:
-        return []
-    item = res[0]
-    out = []
-    sents = item.get('sentence_info') or []
-    if sents:
-        for s in sents:
-            raw = s.get('text', '')
-            events = TAG_RE.findall(raw)
-            txt = clean_text(raw)
-            if not is_meaningful(txt) or is_junk(txt, events):
-                continue
-            st = float(s.get('start', 0)) / 1000.0 + offset_sec
-            en = float(s.get('end', st * 1000)) / 1000.0 + offset_sec
-            out.append((st, max(en, st + 0.5), txt))
-        return out
-    ts = item.get('timestamp')
-    txt = clean_text(item.get('text', ''))
-    if ts and txt:
-        st = float(ts[0][0]) / 1000.0 + offset_sec
-        en = float(ts[-1][1]) / 1000.0 + offset_sec
-        return [(st, en, txt)]
-    return []
+    rows, previous_end = [], 0
+    text, start, end = '', 0, 0
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError('Invalid timestamp entry')
+        token = item.get('token')
+        times = (item.get('start_time'), item.get('end_time'))
+        if (not isinstance(token, str) or not token or '\x00' in token
+                or any(type(t) not in (float, int) or t < 0
+                       or not math.isfinite(t * 1000) for t in times)):
+            raise ValueError('Invalid timestamp entry')
+        left, right = (round(t * 1000) for t in times)
+        if not previous_end <= times[0] <= times[1]:
+            raise ValueError('Timestamps overlap or run backwards')
+        previous_end = times[1]
+        punct = all(unicodedata.category(c).startswith('P') for c in token.strip())
+        word_piece = text and not any(
+            c.isspace() or unicodedata.name(c, '').startswith(UNSPACED_SCRIPTS)
+            for c in (text[-1], token[0]))
+        if text.endswith((',', ':')) and token[0].isalnum():
+            word_piece = text[-2:-1].isdecimal() and token[0].isdecimal()
+        elif text.endswith((';', '"', '”', '」', '『')):
+            word_piece = False
+        boundary = (text.endswith(('。', '！', '？', '!', '?'))
+                    or (text.endswith('.') and token[0].isspace()))
+        gap = left - end
+        phrase = end - start >= 2000 and (gap >= 500 or text.endswith(('、', '，', ',')))
+        split = (boundary or phrase or gap >= 1000
+                 or right - start > 5000 or len(text) >= 42)
+        if split and text.strip() and end > start and not punct and (boundary or not word_piece):
+            rows.append(dict(start=start, end=end, text=text.strip()))
+            text = ''
+        if not text:
+            start = left
+        text += token
+        end = right
+    if text.strip():
+        if end <= start:
+            raise ValueError('No positive timestamp span for the last cue')
+        rows.append(dict(start=start, end=end, text=text.strip()))
+    norm = lambda s: re.sub(r'\s+', '', s or '')
+    if not rows or norm(''.join(r['text'] for r in rows)) != norm(
+            ''.join(it.get('token', '') for it in items)):
+        raise ValueError('Incomplete timestamps: transcript mismatch')
+    return rows
 
 
-def _vad_fallback(model, audio_path, cfg, offset_sec, log):
-    """兜底：VAD 分段 + 逐段 ASR，兼容 funasr 1.3.x 不再返回时间戳的情况。
-    返回 [(start_sec, end_sec, text), ...]，start/end 为绝对秒（含 offset）。"""
-    import soundfile as sf
-    import re as _re
-    _vad_fallback._errs = 0
-    # ★ 2026-12-27：CUDA 致命错早停计数器（避免 CUDA error: unknown error 时
-    #   把整场几十批 × 数十段全部空跑一遍才以 0 句失败，曾白耗 7 分钟）
-    _cuda_fail = {'n': 0, 'fatal': False}
-    try:
-        import torch as _torch
-        device = 'cuda:0' if _torch.cuda.is_available() else 'cpu'
-    except Exception:
-        device = 'cpu'
-    try:
-        vad = _get_vad_model(device, log)
-        vr = vad.generate(input=audio_path)
-        raw = vr[0].get('value') or []
-        if not raw:
-            return []
-        wav, sr = sf.read(audio_path, dtype='float32')
-        out = []
-        kind = getattr(model, '_asr_kind', 'sensevoice')
-
-        def _emit(s_ms, e_ms, txt):
-            if not txt:
-                return
-            events = TAG_RE.findall(txt) if kind != 'nano' else ()
-            ct = clean_text(txt)
-            if not is_meaningful(ct) or is_junk(ct, events):
-                return
-            st = s_ms / 1000.0 + offset_sec
-            en = e_ms / 1000.0 + offset_sec
-            out.append((st, max(en, st + 0.5), ct))
-
-        def _one_text(slice_w):
-            """旧逐段调用：SenseVoice 路径 + 批量失败时的安全兜底。"""
-            try:
-                if kind == 'nano':
-                    r = model.generate(input=slice_w, cache={}, language='中文',
-                                       itn=True, batch_size=1)
-                else:
-                    r = model.generate(input=slice_w, cache={}, language='auto',
-                                       use_itn=True, batch_size_s=300,
-                                       ncpu=cfg['transcribe'].get('ncpu', 4),
-                                       merge_vad=True, merge_length_s=15)
-                # ★ 2026-10-27：Nano 对个别切片（极短/边界段）会返回空列表而非异常，
-                #   判空后跳过，避免静默丢失的异常被误当成真实失败。
-                if not r:
-                    return ''
-                _cuda_fail['n'] = 0
-                if kind == 'nano':
-                    return (r[0].get('text', '') or '').strip()
-                return _re.sub(r'<\|[^|]+\|>', '', r[0].get('text', '') or '').strip()
-            except Exception as e:
-                msg = '%s: %s' % (type(e).__name__, e)
-                # CUDA/显存致命错：连续 6 次直接早停，不把整场几十批空跑完
-                if ('CUDA' in msg or 'AcceleratorError' in msg
-                        or 'out of memory' in msg.lower()):
-                    _cuda_fail['n'] += 1
-                    if _cuda_fail['n'] >= 6:
-                        _cuda_fail['fatal'] = True
-                        raise RuntimeError('ASR CUDA 连续失败 %d 次，早停：%s'
-                                           % (_cuda_fail['n'], msg[:180]))
-                # 逐段 ASR 异常不再静默吞掉：前 3 次打印，便于排查（曾因 Nano 未带
-                # vad_model 导致 generate(numpy) 全段失败、整场 0 句却无报错）
-                if log and _vad_fallback._errs < 3:
-                    try:
-                        log(f'  逐段 ASR 异常（跳过该段）：{msg}', 'WARN')
-                        _vad_fallback._errs += 1
-                    except Exception:
-                        pass
-                return ''
-
-        def _batch_texts(items):
-            """Nano 批量：一次 generate(list) → FunASR 内部按 batch_size_s 动态组批。
-
-            结果按输入顺序一一对应（inference_with_vad 的 results_ret_list 按 sample
-            顺序 append，空语音也会返回一个 text='' 的占位），可直接 zip 回原时间段。
-
-            ★ 2026-12-27 提速：FunASR 内部 VAD 对极短/静音段偶尔少返回 1~3 条
-              （日志常见「批量返回数量 48 != 输入 50」）。旧逻辑把整批（最多 64 段）
-              全部推倒逐段重跑，回退率 40~92% 时把批量加速吃光。现改为**二分拆批**：
-              只有含问题段的小批继续降级，其余仍走批量推理；最坏才落到单段 _one_text，
-              语义上仍不丢段。
-            """
-            def _try_batch(seg_items):
-                if _cuda_fail['fatal']:
-                    raise RuntimeError('ASR CUDA 连续失败，早停')
-                if len(seg_items) == 1:
-                    return [_one_text(seg_items[0][2])]
-                span = sum(len(it[2]) / 16000.0 for it in seg_items)
-                bs = max(20.0, min(batch_sec, span))
-                rr = None
-                try:
-                    rr = model.generate(input=[it[2] for it in seg_items], cache={},
-                                        language='中文', itn=True,
-                                        batch_size_s=bs,
-                                        batch_size_threshold_s=60,
-                                        disable_pbar=True)
-                except Exception as e:
-                    msg = '%s: %s' % (type(e).__name__, e)
-                    if ('CUDA' in msg or 'AcceleratorError' in msg
-                            or 'out of memory' in msg.lower()):
-                        _cuda_fail['n'] += 1
-                        if _cuda_fail['n'] >= 6:
-                            _cuda_fail['fatal'] = True
-                            raise RuntimeError('ASR CUDA 连续失败，早停：%s' % msg[:180])
-                    if log:
-                        try:
-                            log('  批量 ASR 异常，拆半重试：%s' % msg[:160], 'WARN')
-                        except Exception:
-                            pass
-                if rr is not None and len(rr) == len(seg_items):
-                    _cuda_fail['n'] = 0
-                    return [((x or {}).get('text', '') or '').strip() for x in rr]
-                mid = len(seg_items) // 2
-                return _try_batch(seg_items[:mid]) + _try_batch(seg_items[mid:])
-
-            return _try_batch(items)
-
-        # ★ 2026-11-25 P0-2：实测同样约 4000 个 VAD 段，耗时 3043s(6.8x) 与
-        #   1637s(13.6x) 相差近 2 倍，根因是逐段 generate 的固定开销被段数放大。
-        #   把若干段打包成一次 generate(list)，由 FunASR 内部动态组批摊薄固定开销，
-        #   既提速也把耗时从「随段数波动」压回「随音频时长稳定增长」。
-        batch_sec = float(cfg['transcribe'].get('asr_batch_size_s', 120) or 0)
-        use_batch = kind == 'nano' and batch_sec > 0
-        items, cur_sec, nbatch = [], 0.0, 0
-        t_batch = time.time()
-        for (s_ms, e_ms) in raw:
-            s = int(s_ms / 1000.0 * sr)
-            e = int(e_ms / 1000.0 * sr)
-            if e <= s:
-                continue
-            seg_sec = (e - s) / float(sr)
-            item = (s_ms, e_ms, wav[s:e])
-            if not use_batch:
-                _emit(s_ms, e_ms, _one_text(item[2]))
-                continue
-            # 按累计音频秒数打批；单批最多 64 段、目标 batch_sec 秒，控制显存峰值
-            if items and (cur_sec + seg_sec > batch_sec or len(items) >= 64):
-                for (a, b, _w), txt in zip(items, _batch_texts(items)):
-                    _emit(a, b, txt)
-                nbatch += 1
-                items, cur_sec = [], 0.0
-            items.append(item)
-            cur_sec += seg_sec
-        if items:
-            texts = _batch_texts(items) if use_batch else [_one_text(it[2]) for it in items]
-            for (a, b, _w), txt in zip(items, texts):
-                _emit(a, b, txt)
-            if use_batch:
-                nbatch += 1
-        if use_batch and log:
-            try:
-                log(f'  ASR 批量推理：{len(raw)} 段 → {nbatch} 批'
-                    f'（目标 {batch_sec:.0f}s/批），耗时 {time.time() - t_batch:.0f}s')
-            except Exception:
-                pass
-        if log:
-            try:
-                log(f'VAD 回退产出 {len(out)} 句')
-            except Exception:
-                pass
-        return out
-    except Exception as e:
-        if log:
-            try:
-                log(f'VAD 回退也失败：{e}', 'ERROR')
-            except Exception:
-                pass
-        return []
+_CUDA_FAIL = {'n': 0}
 
 
 def asr_segments(model, audio_path, cfg, offset_sec=0.0, log=None):
-    """转写一个音频（块），返回 [(start_sec, end_sec, text), ...]
-    优先用 funasr 原生 sentence_timestamp；若该版本不出时间戳，则 VAD 分段兜底。"""
-    segs = _try_sentence_timestamp(model, audio_path, cfg, offset_sec, log)
-    if segs:
-        return segs
-    return _vad_fallback(model, audio_path, cfg, offset_sec, log)
+    """Fun-ASR-Nano 原生时间戳转写，返回 [(start_sec, end_sec, text), ...]。
+
+    ★ 2026-12-29：funasr 1.5.0 + 新版 Nano checkpoint，单次 generate 完成
+      VAD 切段 + ASR + CTC 强制对齐，不需要独立 VAD 二次切段，也不再使用
+      SenseVoiceSmall。30 分钟块实测 ~4 min/h（旧链路 ~9~15 min/h）。
+    """
+    try:
+        bs = float(cfg['transcribe'].get('batch_size_s', 300) or 120)
+    except Exception:
+        bs = 120.0
+    opts = dict(input=audio_path, cache={}, language='中文', itn=True,
+                batch_size_s=min(120.0, max(20.0, bs)),
+                batch_size_threshold_s=60,
+                merge_vad=False, sentence_timestamp='vad',
+                merge_byte_tokens=True, disable_pbar=True)
+    try:
+        res = model.generate(**opts)
+    except Exception as e:
+        msg = '%s: %s' % (type(e).__name__, e)
+        if ('CUDA' in msg or 'AcceleratorError' in msg
+                or 'out of memory' in msg.lower()):
+            _CUDA_FAIL['n'] += 1
+            if _CUDA_FAIL['n'] >= 3:
+                raise RuntimeError('ASR CUDA 连续失败 %d 次，早停：%s'
+                                   % (_CUDA_FAIL['n'], msg[:180]))
+        if log:
+            try:
+                log(f'  ASR 推理异常：{msg[:200]}', 'ERROR')
+            except Exception:
+                pass
+        return []
+    _CUDA_FAIL['n'] = 0
+    if not res:
+        return []
+    item = res[0]
+    tokens = item.get('timestamps') or []
+    sents = item.get('sentence_info') or []
+    rows = []
+    if tokens:
+        norm = lambda s: re.sub(r'\s+', '', s or '')
+        try:
+            rows = caption_rows(tokens)
+            if norm(item.get('text', '')) and norm(
+                    ''.join(r['text'] for r in rows)) != norm(item.get('text', '')):
+                raise ValueError('token 流与文本不一致')
+        except ValueError as e:
+            if log:
+                try:
+                    log(f'  原生时间戳聚合异常，改用 sentence_info：{e}', 'WARN')
+                except Exception:
+                    pass
+            rows = []
+        if not rows:
+            rows = [dict(start=s.get('start', 0), end=s.get('end', 0),
+                         text=s.get('text', '')) for s in sents]
+    else:
+        rows = [dict(start=s.get('start', 0), end=s.get('end', 0),
+                     text=s.get('text', '')) for s in sents]
+    out = []
+    for r in rows:
+        txt = clean_text(r['text'])
+        if not is_meaningful(txt) or is_junk(txt):
+            continue
+        st = float(r['start']) / 1000.0 + offset_sec
+        en = float(r['end']) / 1000.0 + offset_sec
+        out.append((st, max(en, st + 0.5), txt))
+    if log:
+        try:
+            log(f'  原生时间戳产出 {len(out)} 句（token {len(tokens)} 个）')
+        except Exception:
+            pass
+    return out
 
 
 def split_audio(ffmpeg, src, work_dir, chunk_sec, log):
@@ -565,7 +463,7 @@ def transcribe_one(cfg, mp3_path, model, log):
             '音频时长': f'{int(dur)}s ({hms(dur)})',
             '文本字数': chars,
             '分句数量': len(segs),
-            '模型': 'Fun-ASR-Nano-2512' if cfg.get('_asr_kind') == 'nano' else 'SenseVoiceSmall',
+            '模型': 'Fun-ASR-Nano-2512 (原生时间戳)',
             '音频前处理': enh_desc,
         })
         write_srt(srt_path, segs)

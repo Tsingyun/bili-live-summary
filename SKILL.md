@@ -35,7 +35,7 @@ agent_created: true
 | **不导出 MP3** | `mp3_export.enabled=false`——不生成任何 16k/mono/64k 归档 MP3；历史 MP3 用户手动删的属故意删，不补 |
 | **不压缩 / 不上传** | `compress.enabled=false`；`upload.auto_enabled=false`（计划任务 Disabled、自动化 PAUSED） |
 | 模型 | 魔搭专用：`build_rotator()` 在 `use_gemini=false` 时只返回魔搭 4 模型链，链首 `deepseek-ai/DeepSeek-V4-Pro-0813`（2026-12-19 实测综合最优）；Gemini 已弃用 |
-| ASR | `Fun-ASR-Nano-2512`（`transcribe.model="nano"`），`asr_batch_size_s=120`，批量返回数量不符自动整批回退逐段、不丢段 |
+| ASR | `Fun-ASR-Nano-2512` 新版（原生 CTC token 时间戳，funasr 1.5.0），`caption_rows` 聚合成逐句并做不丢字校验；2026-12-29 起废弃 SenseVoice 与旧 VAD 二次切段，实测 ~4 min/h |
 | 自动入口 | Windows 计划任务 `BiliLiveSummary_Daily`（04:20 + 06:20 兜底）+ `BiliLiveSummary_Pending`（手动补跑）；WorkBuddy 自动化已 PAUSED |
 | 取源 | 每次实时 `ls` 录播根 + `source_decider.py`（0=LOCAL / 2=DOWNLOAD / 3=UNKNOWN）；本地缺 >5 分钟 / 低画质 / 无源才下 rec 完整版 |
 | 直播未结束 | `rec_fetch_partial.py` 先逐段抓已录好的、不合并；结束后再补尾段 → 修 FLV 头 → 合并总结 |
@@ -96,7 +96,7 @@ python SKILL_DIR/scripts/daily_pipeline.py --workdir "<工作目录>" --dry-run
   - ★ **正文必须一小段一小段**：严格按 TXT 的每一句独立成段，**绝不合并成长段、不加表格、不加额外标题样式或内容**。时间戳 `<1h` 用 `MM:SS`，超 1h 用 `H:MM:SS`。
   - 命名取录播源 basename（含录制器 HHMMSS-序号），与样例一致；**幂等**：目标已存在则跳过，`--force` 才覆盖。实现 `scripts/transcript_docx.py`（22 项自测），挂钩在 `daily_pipeline.py` 的 `process_video_source` 步骤 2.5（热词之后、AI 总结之前，用热词纠正后的 TXT）。
 - **paths**：`project_root` / `python` / `ffmpeg` / `ffprobe` / `aria2c` / `cookies`
-- **transcribe / cleanup**：推理参数与产物清理。**`transcribe.model="nano"` = Fun-ASR-Nano-2512（当前生产，无时间戳、必须走 VAD 回退、加载必须带 `vad_model`；裸 `generate` 偶发空返回需 `if not r: continue`）**。`transcribe.asr_batch_size_s`（默认 120）= 2026-11-25 P0-2：VAD 段按目标音频秒数打包成一次 `generate(list)`，由 FunASR 内部动态组批，压平实测 5.5x~13.6x 耗时波动；0=退回逐段（仅 Nano 生效，SenseVoice 保持逐段）。批量返回数量不符/抛异常会自动整批回退逐段，绝不丢段。
+- **transcribe / cleanup**：推理参数与产物清理。★ **2026-12-29 起 funasr 1.5.0 + 新版 Fun-ASR-Nano-2512 checkpoint（revision `20f42c34…`，含 86 个 CTC 张量、原生 token 时间戳，SHA256 `81fec861…ca499`），彻底废弃 SenseVoiceSmall 与旧 VAD 二次切段路径**。单次 `generate(..., merge_vad=False, sentence_timestamp="vad", merge_byte_tokens=True)` 一次完成 VAD 切段、ASR 与 CTC 强制对齐；`caption_rows()` 把 token 时间戳聚合成逐句并做不丢字校验，异常降级 `sentence_info`。实测 30 分钟块约 **4 分钟/小时**（旧链路 9~15 分钟/小时）。`transcribe.nano_revision` / `nano_model_path` 可覆盖权重来源；`transcribe.batch_size_s` 上限 120s；CUDA 连续 3 次错误早停。回归 `selftest_asr_batch.py`（15 项）。
 - **hotwords**：转写后自动纠正（**固定流程「转写→热词→总结」的中间一环，勿跳过**）。`enabled:true` 时解析 `path`（默认用 skill 自带空模板 `SKILL_DIR/scripts/hotwords.md`）里的替换表，对 TXT/SRT 各做一遍替换再送 AI；`enabled:false` 关闭；`path` 可指向工作目录下的自定义替换表（相对路径以 WORKDIR 为基准）。改表立刻生效；改完用 `python scripts/hotwords.py --audit` 自检。
 - **标点清洗（冗余双标点）**：FunASR 的 VAD 分段兜底会在转写里叠出 `。，` `？，` `，。` `。？` 这类"句末终结符+句内连接符相邻"的冗余双标点。脚本在**写出 TXT/SRT 前**（`clean_segment_boundaries`）与**写 Word 前**（`clean_punctuation`，覆盖每块总结与概要）两处自动清洗——纯纠错不改语义，无需手动干预。若日后发现新双标点模式，改 `common.py` 的 `_RE_TERMINAL_CONN / _RE_CONN_TERMINAL` 即可。
 - **数字归一（规格数字中文读法→阿拉伯）**：FunASR 常把规格数字读成中文（`三零五零显卡`→`3050显卡`、`七十五赫兹`→`75Hz`、`八G`→`8G`）。脚本在**写出 TXT/SRT 前**（`normalize_numbers`）与**写 Word 前**（每块总结+概要各再做一遍）两处把"紧邻规格单位（显卡/GPU/Hz/赫兹/G/GB/寸/英寸/K/p/ti 等）的中国数字"转回阿拉伯，**仅对紧邻规格单位的读数生效，普通计数不动**，已是阿拉伯的文本幂等不受影响。若日后要增删单位，改 `common.py` 的 `_NUM_TRIGGERS` 即可。

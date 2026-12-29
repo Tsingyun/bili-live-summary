@@ -3,12 +3,12 @@
 ## Python 与深度学习栈
 - Python 3.10+（3.13 已验证），建议使用独立 venv。
 - **PyTorch ≥ 2.7**：RTX 50 系（Blackwell，sm_120）必需此版本；CUDA 驱动版本需与 torch 的 CUDA 编译版本匹配（12.x→cu128，13.x→cu130）。
-- **FunASR ≥ 1.2**、**ModelScope ≥ 1.15**。
+- **FunASR 1.5.0**（2026-12-29 升级）、**ModelScope 1.40.3**、**Transformers 5.27.1**、**huggingface_hub 2.8.0**。
 - 纯 Python 依赖：`requests`、`python-docx`。
 
-首次运行会自动从 ModelScope 下载模型：**Fun-ASR-Nano-2512**（`transcribe.model="nano"`，当前生产）+ `fsmn-vad`（Nano 无时间戳，必须加载 VAD 模型做时间戳回退），需联网。模型缓存默认在 `~/.cache/modelscope`。
-> Fun-ASR-Nano-2512 注意：`trust_remote_code=True`、`language="中文"` + `itn`；**加载必须带 `vad_model`**，否则异常被吞、整场 0 句；逐段 `generate` 偶发空返回需 `if not r: continue`；`asr_batch_size_s=120` 批量打包，数量不符自动整批回退逐段。
-> SenseVoiceSmall 为历史可选模型（仍保留代码兼容），生产已切换到 Nano。
+首次运行会从 Hugging Face 下载新版 **FunAudioLLM/Fun-ASR-Nano-2512**（固定 revision `20f42c348597488bb9f5a11f1bae073b6b14a440`，含 86 个 CTC 张量，`model.pt` SHA256 `81fec861…ca499`），加载时带内置 `vad_model="iic/speech_fsmn_vad_zh-cn-16k-common-pytorch"`。缓存默认在 `~/.cache/huggingface/hub`。
+> ★ **2026-12-29 放弃 SenseVoice**：生产代码已彻底删除 SenseVoiceSmall 与旧版 Nano 权重（旧 revision `272c57b8…`，无时间戳）兼容路径。原生 token 时间戳直接聚合逐句，无需独立 VAD 二次切段、无需整批回退逐段。参数：`trust_remote_code=False`、`language="中文"` + `itn`、`merge_vad=False`、`sentence_timestamp="vad"`、`merge_byte_tokens=True`、`batch_size_s≤120`。
+> 旧文档留档（勿再照搬）：`trust_remote_code=True` / `asr_batch_size_s=120` 打包 / 数量不符整批回退逐段。
 
 ## 系统二进制
 - **FFmpeg**：音频转码/切片必需，须在 PATH 或 config `paths.ffmpeg` 指定。

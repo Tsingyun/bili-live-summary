@@ -67,7 +67,7 @@
     "batch_size_s": 300,
     "ncpu": 4,
     "_comment_asr_batch": "★ VAD 段批量送 Nano（目标 120s 音频/批，内部动态组批）；0=退回逐段。仅 Nano 生效。",
-    "asr_batch_size_s": 120,
+    "nano_revision": "20f42c348597488bb9f5a11f1bae073b6b14a440",
     "_comment": "chunk_hours_threshold: 超过此时长强制按 chunk_minutes 切块后再转写。经验值 2h：FunASR VAD 回退在 3h+ 单文件上出现过只返回前 2h48m 的截断，切 30min 块可彻底规避。",
     "chunk_hours_threshold": 2,
     "chunk_minutes": 30,

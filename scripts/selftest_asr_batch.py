@@ -1,24 +1,22 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""VAD 段批量 ASR 离线回归（不加载 FunASR 模型、不耗 API 配额）。
+"""Fun-ASR-Nano 原生时间戳转写离线回归（不加载 FunASR 模型、不耗 API 配额）。
 
-覆盖：
-  [1] Nano 按 batch_size_s 打批，调用次数 << 段数
-  [2] 文本/时间轴按原 VAD 段顺序一一映射
-  [3] asr_batch_size_s=0 → 退回旧逐段调用
-  [4] 批量返回数量不符 → 自动回退逐段，不丢段
-  [5] 批量抛异常 → 自动回退逐段，不丢段
-  [6] 空文本段被跳过且不影响相邻段
-  [7] SenseVoice 不走批量（保持旧路径）
-  [8] 单批最多 64 段，防止显存峰值
+2026-12-29 重写：对应 funasr 1.5.0 + 新版 Nano checkpoint 的原生 CTC
+token 时间戳路径，SenseVoice 与旧 VAD 二次切段已全面废弃。
+
+覆盖 14 项：
+  [1]-[5] caption_rows 分句、完整性校验与异常时间戳拦截
+  [6]-[8] asr_segments 正常产出、时间偏移、垃圾短句过滤
+  [9]-[11] 降级 sentence_info 与空结果保护
+  [12]-[13] CUDA 连续错误早停与非 CUDA 异常不误触发早停
+  [14] 生成参数含 merge_byte_tokens / sentence_timestamp='vad'
 
 跑法：python selftest_asr_batch.py（bili-archive venv）
 """
 import os
 import sys
 from unittest import mock
-
-import numpy as np
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -56,102 +54,126 @@ class Log:
     warn = warning
 
 
-class FakeVad:
-    def __init__(self, n, step_ms=1000):
-        self.n = n
-        self.step_ms = step_ms
-
-    def generate(self, input=None, **kw):
-        return [{'value': [(i * self.step_ms, (i + 1) * self.step_ms)
-                           for i in range(self.n)]}]
+def toks(seq):
+    """seq: [(token, start_s, end_s), ...]"""
+    return [{'token': t, 'start_time': s, 'end_time': e} for t, s, e in seq]
 
 
 class FakeModel:
-    def __init__(self, kind='nano', mode='ok', empty_every=0):
-        self._asr_kind = kind
-        self.mode = mode
-        self.empty_every = empty_every
+    def __init__(self, result=None, exc=None):
+        self.result = result if result is not None else [{}]
+        self.exc = exc
         self.calls = []
-        self._seq = 0
 
-    def generate(self, input=None, **kw):
-        if isinstance(input, (list, tuple)):
-            self.calls.append(('batch', len(input)))
-            if self.mode == 'bad_count':
-                return [{'text': 'x'}]
-            if self.mode == 'raise':
-                raise RuntimeError('batch boom')
-            out = []
-            for _ in input:
-                txt = '' if (self.empty_every and self._seq % self.empty_every == 0) \
-                    else '文本%d' % self._seq
-                self._seq += 1
-                out.append({'text': txt})
-            return out
-        self.calls.append(('one', 1))
-        self._seq += 1
-        return [{'text': '单段'}]
-
-
-def run(n, model, batch_sec=3.0, kind='nano', step_ms=1000):
-    cfg = {'transcribe': {'asr_batch_size_s': batch_sec, 'ncpu': 4}}
-    log = Log()
-    with mock.patch.object(TR, '_get_vad_model', lambda *a, **k: FakeVad(n, step_ms)), \
-         mock.patch('soundfile.read',
-                    lambda *a, **k: (np.zeros(200000, dtype='float32'), 16000)):
-        return TR._vad_fallback(model, 'dummy.wav', cfg, 0.0, log), log
+    def generate(self, **kw):
+        self.calls.append(kw)
+        if self.exc:
+            raise self.exc
+        return self.result
 
 
 def main():
-    # [1][2] 正常批量
-    m = FakeModel()
-    segs, _ = run(9, m, batch_sec=3.0)
-    batches = [c for c in m.calls if c[0] == 'batch']
-    check('1 9 段/3s 一批 → 3 次批量调用', len(batches) == 3, m.calls)
-    check('1b 无逐段调用', all(c[0] == 'batch' for c in m.calls), m.calls)
-    check('2 文本按段序映射', [s[2] for s in segs] == ['文本%d' % i for i in range(9)],
-          [s[2] for s in segs])
-    check('2b 时间轴按段序', [round(s[0]) for s in segs] == list(range(9)),
-          [round(s[0]) for s in segs])
+    # [1] caption_rows 正常按句号分句
+    rows = TR.caption_rows(toks([
+        ('你', 1.00, 1.05), ('好', 1.06, 1.11), ('。', 1.11, 1.11),
+        ('今', 1.30, 1.35), ('天', 1.36, 1.41), ('真', 1.42, 1.47), ('棒', 1.48, 1.53),
+    ]))
+    check('1 句号分句且无丢字',
+          [r['text'] for r in rows] == ['你好。', '今天真棒'], rows)
 
-    # [3] 关闭批量
-    m = FakeModel()
-    segs, _ = run(4, m, batch_sec=0)
-    check('3 batch=0 → 4 次逐段调用',
-          len(m.calls) == 4 and all(c[0] == 'one' for c in m.calls), m.calls)
-    check('3b 逐段文本仍完整', len(segs) == 4, segs)
+    # [2] 时间戳重叠拦截
+    try:
+        TR.caption_rows(toks([('你', 1.0, 1.5), ('好', 1.2, 1.6)]))
+        ok = False
+    except ValueError:
+        ok = True
+    check('2 重叠时间戳被拦截', ok)
 
-    # [4] 返回数量不符
-    m = FakeModel(mode='bad_count')
-    segs, log = run(3, m, batch_sec=3.0)
-    check('4 批量数量不符 → 逐段兜底 3 段不丢', len(segs) == 3, (len(segs), m.calls))
-    check('4b 兜底有告警', any('回退逐段' in x for x in log.lines), log.lines[-3:])
+    # [3] 时间戳倒退拦截
+    try:
+        TR.caption_rows(toks([('你', 2.0, 2.1), ('好', 1.9, 2.2)]))
+        ok = False
+    except ValueError:
+        ok = True
+    check('3 倒退时间戳被拦截', ok)
 
-    # [5] 批量异常
-    m = FakeModel(mode='raise')
-    segs, log = run(3, m, batch_sec=3.0)
-    check('5 批量异常 → 逐段兜底 3 段不丢', len(segs) == 3, (len(segs), m.calls))
-    check('5b 异常有告警', any('回退逐段' in x for x in log.lines), log.lines[-3:])
+    # [4] 无效 token 拦截
+    try:
+        TR.caption_rows([{'token': '', 'start_time': 0.0, 'end_time': 0.1}])
+        ok = False
+    except ValueError:
+        ok = True
+    check('4 空 token 被拦截', ok)
 
-    # [6] 空文本跳过
-    m = FakeModel(empty_every=3)
-    segs, _ = run(9, m, batch_sec=3.0)
-    check('6 空文本被跳过且相邻段不错位',
-          [s[2] for s in segs] == ['文本1', '文本2', '文本4', '文本5', '文本7', '文本8'],
-          [s[2] for s in segs])
+    # [5] 空白差异容忍（英文词间空格）
+    rows = TR.caption_rows(toks([
+        ('hello', 0.1, 0.3), (' ', 0.3, 0.3), ('world', 0.35, 0.55), ('。', 0.55, 0.55),
+    ]))
+    check('5 空白差异被容忍且不丢字', len(rows) == 1 and 'hello' in rows[0]['text'], rows)
 
-    # [7] SenseVoice 保持逐段
-    m = FakeModel(kind='sensevoice')
-    segs, _ = run(4, m, batch_sec=3.0)
-    check('7 SenseVoice 不走批量',
-          len(m.calls) == 4 and all(c[0] == 'one' for c in m.calls), m.calls)
+    # [6] asr_segments 正常产出
+    tseq = toks([('你', 1.0, 1.05), ('好', 1.06, 1.11), ('。', 1.11, 1.11),
+                 ('今', 1.40, 1.45), ('天', 1.46, 1.51), ('棒', 1.52, 1.57)])
+    m = FakeModel([{'text': '你好。今天棒', 'timestamps': tseq}])
+    segs = TR.asr_segments(m, 'dummy.wav', {'transcribe': {}}, 0.0, Log())
+    check('6 原生时间戳产出 2 句', len(segs) == 2, segs)
+    check('6b 文本正确', [x[2] for x in segs] == ['你好。', '今天棒'], segs)
 
-    # [8] 单批最多 64 段
-    m = FakeModel()
-    segs, _ = run(70, m, batch_sec=120.0, step_ms=100)
-    batches = [c for c in m.calls if c[0] == 'batch']
-    check('8 70 段 → 64+6 两批', [b[1] for b in batches] == [64, 6], batches)
-    check('8b 70 段文本全产出', len(segs) == 70, len(segs))
+    # [7] offset_sec 偏移
+    m = FakeModel([{'text': '你好。今天棒', 'timestamps': tseq}])
+    segs = TR.asr_segments(m, 'dummy.wav', {'transcribe': {}}, 600.0, Log())
+    check('7 偏移 600s 生效', abs(segs[0][0] - 601.0) < 0.01 and abs(segs[1][0] - 601.4) < 0.01, segs)
+
+    # [8] 垃圾短句过滤
+    m = FakeModel([{'text': '嗯。你好呀', 'timestamps': toks([
+        ('嗯', 0.1, 0.2), ('。', 0.2, 0.2), ('你', 0.5, 0.55), ('好', 0.56, 0.61), ('呀', 0.62, 0.67)])}])
+    segs = TR.asr_segments(m, 'dummy.wav', {'transcribe': {}}, 0.0, Log())
+    check('8 纯语气词被过滤', [x[2] for x in segs] == ['你好呀'], segs)
+
+    # [9] token 流与 text 不一致 → 降级 sentence_info
+    m = FakeModel([{'text': '完全不同', 'timestamps': tseq,
+                    'sentence_info': [{'start': 1000, 'end': 1600, 'text': '你好'}]}])
+    segs = TR.asr_segments(m, 'dummy.wav', {'transcribe': {}}, 0.0, Log())
+    check('9 一致性校验失败降级 sentence_info', len(segs) == 1 and segs[0][2] == '你好', segs)
+
+    # [10] 无 timestamps 有 sentence_info
+    m = FakeModel([{'text': '你好', 'sentence_info': [
+        {'start': 500, 'end': 1200, 'text': '你好'},
+        {'start': 2000, 'end': 2600, 'text': '嗯'}]}])
+    segs = TR.asr_segments(m, 'dummy.wav', {'transcribe': {}}, 10.0, Log())
+    check('10 sentence_info 兜底且过滤垃圾', len(segs) == 1 and abs(segs[0][0] - 10.5) < 0.01, segs)
+
+    # [11] 两者都无 → []
+    m = FakeModel([{'text': ''}])
+    segs = TR.asr_segments(m, 'dummy.wav', {'transcribe': {}}, 0.0, Log())
+    check('11 无时间戳无句子返回空', segs == [], segs)
+
+    # [12] CUDA 连续 3 次错误早停
+    TR._CUDA_FAIL['n'] = 0
+    m = FakeModel(exc=RuntimeError('CUDA error: unknown error'))
+    fatal = False
+    for _ in range(3):
+        try:
+            TR.asr_segments(m, 'dummy.wav', {'transcribe': {}}, 0.0, Log())
+        except RuntimeError as e:
+            if '早停' in str(e):
+                fatal = True
+    check('12 CUDA 连续 3 次早停', fatal and TR._CUDA_FAIL['n'] == 3, TR._CUDA_FAIL)
+    TR._CUDA_FAIL['n'] = 0
+
+    # [13] 非 CUDA 异常不累计早停计数
+    m = FakeModel(exc=ValueError('decode boom'))
+    segs = TR.asr_segments(m, 'dummy.wav', {'transcribe': {}}, 0.0, Log())
+    check('13 非 CUDA 异常不触发早停', segs == [] and TR._CUDA_FAIL['n'] == 0, TR._CUDA_FAIL)
+
+    # [14] 生成参数确认原生时间戳路径
+    m = FakeModel([{'text': '你好', 'timestamps': toks([('你', 0.1, 0.2), ('好', 0.3, 0.4)])}])
+    TR.asr_segments(m, 'dummy.wav', {'transcribe': {'batch_size_s': 300}}, 0.0, Log())
+    kw = m.calls[0]
+    check('14 原生时间戳参数齐全',
+          kw.get('merge_vad') is False and kw.get('sentence_timestamp') == 'vad'
+          and kw.get('merge_byte_tokens') is True and kw.get('language') == '中文'
+          and kw.get('batch_size_s') == 120.0, kw)
 
     print('\n结果：%d 项通过，%d 项失败 %s' % (PASS, len(FAIL), FAIL if FAIL else ''))
     sys.exit(1 if FAIL else 0)
