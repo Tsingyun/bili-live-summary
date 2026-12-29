@@ -3,7 +3,7 @@
 """Fun-ASR-Nano 原生时间戳转写离线回归（不加载 FunASR 模型、不耗 API 配额）。
 
 2026-12-29 重写：对应 funasr 1.5.0 + 新版 Nano checkpoint 的原生 CTC
-token 时间戳路径，SenseVoice 与旧 VAD 二次切段已全面废弃。
+token 时间戳路径，旧 VAD 二次切段路径已移除。
 
 覆盖 14 项：
   [1]-[5] caption_rows 分句、完整性校验与异常时间戳拦截

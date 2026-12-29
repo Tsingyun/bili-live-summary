@@ -5,7 +5,7 @@
 
 模型：Fun-ASR-Nano-2512 新版权重（含 86 个 CTC 张量、原生 token 时间戳）
 + funasr 1.5.0，一次 generate 完成 VAD 切段、ASR 与 CTC 强制对齐。
-2026-12-29 起全面废弃 SenseVoiceSmall 与旧版 Nano 权重（无时间戳）。
+2026-12-29 起仅支持原生 token 时间戳（旧无时间戳权重与 VAD 二次切段路径已移除）。
 首次运行自动从 Hugging Face 下载对应权重（本地缓存优先）。
 超过阈值时长的音频自动切块转写并做时间轴偏移，避免显存溢出。
 
@@ -28,14 +28,14 @@ from common import (load_config, Logger, hms, probe_duration,
 
 import audio_enhance as AE   # 低声压/耳语场景的自适应音频前处理
 
-# SenseVoice 富文本标签：<|zh|><|NEUTRAL|><|Speech|><|woitn|> 等
+# 兜底清洗残留富文本标签：<|zh|><|NEUTRAL|><|Speech|><|woitn|> 等
 TAG_RE = re.compile(r'<\|([^|]*)\|>')
 PUNCT = '，。、？！；：,.?!;:~…'
 
 # 非语音事件标签：BGM / 掌声 / 笑声等，配上极短文本基本都是幻听
 NON_SPEECH_EVENTS = {'BGM', 'Applause', 'Laughter', 'Cry', 'Sneeze', 'Cough', 'Breath'}
 
-# 开播前放 BGM 时 SenseVoice 常幻听出的垃圾短句
+# 开播前放 BGM 时常幻听出的垃圾短句
 JUNK_RE = re.compile(
     r'^(the|a|an|and|so|oh|ah|um|uh|uhh|yeah|ok|okay|hmm+|mm+|mhm|bye|you|i|it|is|to|of|'
     r'thank you|thanks|thank you\.?|please|music|applause|'
@@ -76,7 +76,7 @@ def init_torch(log):
 
 
 def clean_text(t):
-    """清洗 SenseVoice 输出：去标签、折叠重复标点、去句首标点。"""
+    """清洗转写输出：去标签、折叠重复标点、去句首标点。"""
     t = TAG_RE.sub('', t or '')
     t = t.replace('\u3000', ' ').strip()
     t = re.sub(r'([，。、？！；：,.?!;:])\1{1,}', r'\1', t)
@@ -214,8 +214,8 @@ def asr_segments(model, audio_path, cfg, offset_sec=0.0, log=None):
     """Fun-ASR-Nano 原生时间戳转写，返回 [(start_sec, end_sec, text), ...]。
 
     ★ 2026-12-29：funasr 1.5.0 + 新版 Nano checkpoint，单次 generate 完成
-      VAD 切段 + ASR + CTC 强制对齐，不需要独立 VAD 二次切段，也不再使用
-      SenseVoiceSmall。30 分钟块实测 ~4 min/h（旧链路 ~9~15 min/h）。
+      VAD 切段 + ASR + CTC 强制对齐，不需要独立 VAD 二次切段。
+      30 分钟块实测 ~4 min/h（旧链路 ~9~15 min/h）。
     """
     try:
         bs = float(cfg['transcribe'].get('batch_size_s', 300) or 120)

@@ -55,7 +55,7 @@
 | MP3 / 压缩 / 上传 | 三者全部停用：`mp3_export.enabled=false` / `compress.enabled=false` / `upload.auto_enabled=false` |
 | MP4 = 完成信号 | 单段 `remux_single.py -c copy`、多段 concat；时长≥源 95% + 首尾解码后落位；校验通过清零删源 FLV |
 | 模型 | 魔搭专用：`MODELS_MS_ONLY` 魔搭 4 模型链，链首 `deepseek-ai/DeepSeek-V4-Pro-0813`（2026-12-19 实测综合最优）；Gemini 弃用 |
-| ASR | `Fun-ASR-Nano-2512` 新版（funasr 1.5.0，原生 token 时间戳），`caption_rows` 聚合成逐句；2026-12-29 起废弃 SenseVoice 与旧 VAD 二次切段 |
+| ASR | `Fun-ASR-Nano-2512` 新版（funasr 1.5.0，原生 token 时间戳），`caption_rows` 聚合成逐句；2026-12-29 起仅保留原生时间戳路径 |
 | 自动入口 | Windows 计划任务 `BiliLiveSummary_Daily`（04:20+06:20）+ `BiliLiveSummary_Pending`（手动补跑）；WorkBuddy 自动化 PAUSED |
 | 会话内补跑 | 写 `logs/pending_run.json`（`argv` 必须含 `["--","--date",日期,"--force"]`）+ `Start-ScheduledTask BiliLiveSummary_Pending`；**长流程绝不 `run_in_background`**（Job Object 回收） |
 | 取源 | 每次实时 `ls` 录播根 + `source_decider.py`；缺 >5 分钟 / 低画质 / 无源才下 rec 完整版；rec 不可达但本地有源→LOCAL |
