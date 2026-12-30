@@ -725,7 +725,7 @@ def main():
 
     cfg = load_config(os.path.join(workdir, 'config.json'))
     log = Logger(cfg, 'regen_gemini_v2')
-    font = cfg['output'].get('font', '思源宋体CN Light')
+    font = cfg['output'].get('font', '思源宋体 CN Light')
     sys_prompt = load_prompt(cfg)
 
     rot = GeminiRotator(get_api_key(cfg), cfg['summarize'].get('proxy') or PROXY,

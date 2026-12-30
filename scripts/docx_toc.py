@@ -35,7 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from docx import Document          # noqa: E402
 import summarize_gemini as SG      # noqa: E402
 
-DEFAULT_FONT = '思源宋体CN Light'
+DEFAULT_FONT = '思源宋体 CN Light'
 
 
 def scan(doc):

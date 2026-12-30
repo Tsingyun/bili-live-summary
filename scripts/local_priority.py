@@ -368,7 +368,7 @@ def summarize_local_one(cfg, st, session, log, progress):
 
     with open(R.PROMPT_ORIGINAL, 'r', encoding='utf-8') as f:
         sys_prompt = f.read().strip()
-    font = cfg['output'].get('font', '思源宋体CN Light')
+    font = cfg['output'].get('font', '思源宋体 CN Light')
     rot = R.GeminiRotator(R.API_KEY, R.PROXY, R.MODELS, rpm=5, window=60,
                           max_per_model=20, log=log)
     ok = R.process_session(rot, sys_prompt, cfg, fname, date_iso, font, log, progress, src_path=src)

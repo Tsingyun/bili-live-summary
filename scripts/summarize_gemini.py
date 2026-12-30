@@ -660,7 +660,7 @@ def ensure_month_doc(cfg, log=None, today=None, font=None):
     返回 (path, created)；created=True 表示本次是新建。
     """
     today = today or datetime.date.today()
-    font = font or (cfg.get('output') or {}).get('font', '思源宋体CN Light')
+    font = font or (cfg.get('output') or {}).get('font', '思源宋体 CN Light')
     path = doc_path_for(cfg, datetime.date(today.year, today.month, 1))
     exists = os.path.exists(path)
     doc, _created = open_or_create(path, font)
@@ -1137,7 +1137,7 @@ def summarize_one(cfg, txt_path, log, date_str=None, title=None, bvid=None, url=
              if m else live_date(stem, 0))
 
     docx_path = doc_path_for(cfg, d)
-    font = cfg['output'].get('font', '思源宋体CN Light')
+    font = cfg['output'].get('font', '思源宋体 CN Light')
     heading = title or stem
 
     # 跨进程写锁：同一 docx 任何时刻只允许一个进程读写，杜绝并发跑批互相覆盖

@@ -76,7 +76,7 @@ def main():
     tokens = _date_tokens(d)
 
     doc_path = SG.doc_path_for(cfg, d)
-    font = cfg['output'].get('font', '思源宋体CN Light')
+    font = cfg['output'].get('font', '思源宋体 CN Light')
     base = cfg['_dirs']['root']
     print('日期      :', iso)
     print('月度文档  :', doc_path)

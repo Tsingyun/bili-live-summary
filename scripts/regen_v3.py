@@ -192,7 +192,7 @@ def main():
         return
     log = setup_log()
     cfg = json.load(open(CFG_PATH, encoding="utf-8"))
-    font = cfg["output"].get("font", "思源宋体CN Light")
+    font = cfg["output"].get("font", "思源宋体 CN Light")
 
     for fname, date_str, title in SESSIONS:
         txt_path = os.path.join(TXT_DIR, fname + ".txt")

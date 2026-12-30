@@ -1130,11 +1130,11 @@ def test_terminology(tmp, v):
     p = os.path.join(tmp, 'term.docx')
     if os.path.exists(p):
         os.remove(p)
-    d = S.open_or_create(p, '思源宋体CN Light')[0]
+    d = S.open_or_create(p, '思源宋体 CN Light')[0]
     S.append_section(d, '测试场 2026年10月02日20点场', ['直播日期 2026-10-02'],
                      ['[00:01:00] 岁己看了《复联三》，用 iphone 录了 8gb 素材，'
                       '显卡是 5070ti。', '「我 iphone 就是坏了」'],
-                     '思源宋体CN Light', True)
+                     '思源宋体 CN Light', True)
     S.save_doc_atomic(d, p, None)
     # 写入点已集成规范化 → 落地文档应当直接合规（这是比「事后修复」更强的保证）
     raw = '[00:01:00] 岁己看了《复联三》，用 iphone 录了 8gb 素材，显卡是 5070ti。'
@@ -1213,11 +1213,11 @@ def test_terminology_quote(tmp, v):
     p = os.path.join(tmp, 'term_quote.docx')
     if os.path.exists(p):
         os.remove(p)
-    d = S.open_or_create(p, '思源宋体CN Light')[0]
+    d = S.open_or_create(p, '思源宋体 CN Light')[0]
     S.append_section(d, '测试场 2026年10月03日20点场', ['直播日期 2026-10-03'],
                      ['[00:01:00] 岁己用 iphone 看了《复联三》，显卡是 5070ti。',
                       '「我这个 iphone 看复联三，8gb 真不够」'],
-                     '思源宋体CN Light', True)
+                     '思源宋体 CN Light', True)
     S.save_doc_atomic(d, p, None)
     txt = '\n'.join(x.text for x in d.paragraphs)
     check('P11 文档里金句术语已与正文统一',

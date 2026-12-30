@@ -135,7 +135,7 @@ def main():
 
     cfg = load_config(os.path.join(WORK, 'config.json'))
     log = Logger(cfg, 'run_815')
-    font = cfg['output'].get('font', '思源宋体CN Light')
+    font = cfg['output'].get('font', '思源宋体 CN Light')
     with open(R.PROMPT_ORIGINAL, 'r', encoding='utf-8') as f:
         sys_prompt = f.read().strip()
 

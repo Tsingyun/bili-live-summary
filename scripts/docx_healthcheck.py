@@ -178,7 +178,7 @@ def _style_as_body(run, font):
 
 # ---------------- 主检查 ----------------
 def check_doc(path, hotword_rules=None, hotword_protect=None, fix=False,
-              font='思源宋体CN Light', log=None):
+              font='思源宋体 CN Light', log=None):
     """检查（并在 fix=True 时修复）单个 docx。返回报告 dict。"""
     log = log or _Log()
     doc = Document(path)
@@ -459,7 +459,7 @@ def main():
             log.warn('读取 config 失败（将跳过热词校验）：%s' % e)
             cfg = {}
     rules, protect = resolve_rules(cfg, args.workdir)
-    font = (cfg.get('output') or {}).get('font', '思源宋体CN Light')
+    font = (cfg.get('output') or {}).get('font', '思源宋体 CN Light')
 
     # 目标文档列表
     docs = []

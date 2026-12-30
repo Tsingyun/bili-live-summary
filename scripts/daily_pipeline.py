@@ -971,7 +971,7 @@ def process_video_source(cfg, st, src_video, date_iso, fname, src_kind, log, pro
 
     # 3) Gemini 逐 30 分钟块总结 → 写 Word（含章节元数据 + 话题分隔线）
     sys_prompt = R.load_prompt(cfg)
-    font = cfg['output'].get('font', '思源宋体CN Light')
+    font = cfg['output'].get('font', '思源宋体 CN Light')
     rot = MR.build_rotator(cfg, log)  # 混合降级链（未配 ModelScope key 时自动退化为纯 Gemini）
     ok = R.process_session(rot, sys_prompt, cfg, fname, date_iso, font, log, progress,
                            src_path=src_video)
@@ -1303,7 +1303,7 @@ def _healthcheck(cfg, log, dry_run=False):
         rules, protect = HC.resolve_rules(cfg)
     except Exception:
         rules, protect = [], []
-    font = (cfg.get('output') or {}).get('font', '思源宋体CN Light')
+    font = (cfg.get('output') or {}).get('font', '思源宋体 CN Light')
 
     total_fixed, problems = 0, 0
     for d in docs:

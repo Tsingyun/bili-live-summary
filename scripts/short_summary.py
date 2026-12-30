@@ -253,7 +253,7 @@ def main():
     cfg = load_config(cfg_path)
     cfg["_config_path"] = cfg_path
     log = Logger(cfg, tag="short")
-    font = (cfg.get("output") or {}).get("font", "思源宋体CN Light")
+    font = (cfg.get("output") or {}).get("font", "思源宋体 CN Light")
     doc_path = S.doc_path_for(cfg, day)
     log("目标文档：%s" % doc_path)
     if not os.path.exists(doc_path):

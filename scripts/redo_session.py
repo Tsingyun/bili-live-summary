@@ -63,7 +63,7 @@ def main():
 
     cfg = load_config(a.config)
     log = Logger(cfg, 'redo_session')
-    font = cfg['output'].get('font', '思源宋体CN Light')
+    font = cfg['output'].get('font', '思源宋体 CN Light')
     d = datetime.date.fromisoformat(a.date)
     doc_path = SG.doc_path_for(cfg, d)
     heading = a.heading or (a.txt[:-4].split('-', 1)[1] if '-' in a.txt else a.txt[:-4])

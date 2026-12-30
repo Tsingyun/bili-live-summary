@@ -51,7 +51,7 @@
     "_comment": "Word 文档目录与命名。{year}/{month}/{streamer} 均会被替换；月份取自直播实际日期。",
     "doc_dir": "C:\\Users\\Tsing\\DeskBox\\文档",
     "doc_name_pattern": "{streamer}直播总结_{year}年{month}月.docx",
-    "font": "思源宋体CN Light"
+    "font": "思源宋体 CN Light"
   },
   "paths": {
     "project_root": "",
