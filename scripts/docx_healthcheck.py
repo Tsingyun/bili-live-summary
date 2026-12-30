@@ -190,6 +190,23 @@ def check_doc(path, hotword_rules=None, hotword_protect=None, fix=False,
     fixed = 0
     sections = []          # (idx, 日期标题文本)
 
+    # 概要位 = 每个 H2 之后、meta 行之前的第一段非空文本。
+    # ★ 2026-12-30：概要段若意外带了 [HH:MM:SS] 前缀，旧逻辑会按正文段强制加粗，
+    #   使其看起来和正文一模一样（「摘要消失」事故的第二重放大器）。此处豁免概要位。
+    overview_pos = set()
+    _heads = [i for i, p in enumerate(ps)
+              if _DATE_HEAD.search(p.text.strip()) and len(p.text.strip()) < 120
+              and not _TS_PREFIX.match(p.text.strip()) and not _META_PREFIX.match(p.text.strip())]
+    for k, i in enumerate(_heads):
+        end = _heads[k + 1] if k + 1 < len(_heads) else len(ps)
+        for j in range(i + 1, end):
+            tj = ps[j].text.strip()
+            if not tj:
+                continue
+            if not _META_PREFIX.match(tj):
+                overview_pos.add(j)
+            break
+
     for i, p in enumerate(ps):
         t = p.text.strip()
         if not t:
@@ -259,7 +276,7 @@ def check_doc(path, hotword_rules=None, hotword_protect=None, fix=False,
                         _style_as_quote(r, font)
                     fixed += 1
         # --- 正文段落：应为粗体 11pt、非斜体 ---
-        elif _TS_PREFIX.match(t):
+        elif _TS_PREFIX.match(t) and i not in overview_pos:
             bad = []
             if not r0.bold:   bad.append('未加粗')
             if r0.italic:     bad.append('误加斜体')

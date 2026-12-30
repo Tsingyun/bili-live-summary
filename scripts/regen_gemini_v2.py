@@ -96,16 +96,53 @@ def load_prompt(cfg):
 
 
 def build_overview_sys(cfg):
-    """「内容概要」用的 system 指令，主播名/观众名从 config 读取（不再写死）。"""
+    """「内容概要」用的 system 指令，主播名/观众名从 config 读取（不再写死）。
+
+    ★ 2026-12-30 加固：部分模型（DeepSeek-V4.1-Flash / Qwen3.8-27B）面对整场时间轴
+      会误当成「续写素材」，把输入全文复读回来（最长实测 24822 字），导致月度 Word
+      的 H2 下第一段变成正文堆、看起来像「没有摘要」。故显式禁止时间戳 / 照抄 /
+      列表 / 换行，并在写入前做 is_valid_overview 校验 + 收缩输入重试。
+    """
     streamer = (cfg.get('summarize') or {}).get('streamer', '主播')
     audience = (cfg.get('summarize') or {}).get('audience', '观众')
     return (
-        '你是一名直播内容编辑。下面是一场直播的分段总结（按时间顺序，每段覆盖约30分钟）。'
-        '请综合这些分段，写一段【内容概要】：用自然流畅的中文 prose（不是列表、不用项目符号），'
-        f'约 200–300 字，以“{streamer}”为主语，概括这场直播整体在做什么、聊了哪些话题、氛围如何、'
-        '有哪些关键节点或名场面。不要逐条复述时间轴，重在让读者一眼抓住“这场直播是什么”的整体印象。'
-        f'观众统称“{audience}”。纯文本输出，不要使用 ** 或 * 等 markdown 标记。'
+        '你是直播内容编辑。下面是一场直播按时间顺序的分段总结要点。'
+        '请只输出【一段 200–300 字的中文内容概要】，要求：\n'
+        '1. 一整段连续 prose，不换行、不列表、不用项目符号、不加标题或标签。\n'
+        '2. 严禁出现 [HH:MM:SS] 时间戳，严禁照抄或粘贴输入中的任何整句，严禁复述时间轴。\n'
+        f'3. 以“{streamer}”为主语，概括这场直播整体在做什么、聊了哪些话题、氛围如何、关键节点或名场面。\n'
+        f'4. 观众统称“{audience}”。纯文本输出，不要使用 ** 或 * 等 markdown 标记。\n'
+        '5. 只输出概要正文本身，不要任何解释、开场白或结语。'
     )
+
+
+def is_valid_overview(text):
+    """概要落盘前的硬校验：单段 prose、无时间戳、长度合理。"""
+    if not text or not text.strip():
+        return False
+    t = text.strip()
+    if '\n' in t or '\r' in t:
+        return False
+    if re.search(r'\[\d{1,2}:\d{2}:\d{2}\]', t):
+        return False
+    if not (150 <= len(t) <= 650):
+        return False
+    if re.match(r'^[#*\-·>\s]', t):
+        return False
+    return True
+
+
+def sample_overview_lines(lines, cap=70):
+    """首/中/尾均匀采样，既保留整场脉络，又避免超长输入诱发模型复读。"""
+    if len(lines) <= cap:
+        return lines
+    head = min(28, cap // 2)
+    tail = min(22, cap // 3)
+    mid_n = cap - head - tail
+    mid_start, mid_end = head, len(lines) - tail
+    step = max(1, (mid_end - mid_start) // max(1, mid_n))
+    mids = [lines[i] for i in range(mid_start, mid_end, step)][:mid_n]
+    return lines[:head] + mids + lines[-tail:]
 
 
 def touch_heartbeat(cfg):
@@ -561,20 +598,41 @@ def process_session(rot, sys_prompt, cfg, fname, date_str, font, log, progress, 
             all_blocks.append(text)
             log(f'  [{i}/{total}] {label} [OK] {len(text)} 字 / {time.time() - t0:.0f}s')
 
-        # 概要
+        # 概要（带硬校验 + 收缩输入重试，杜绝模型把整场时间轴复读成「假摘要」）
         if not sess.get('overview'):
-            summary_only = '\n'.join(
-                ln for b in all_blocks for ln in b.split('\n')
+            ov_lines = [
+                ln.strip() for b in all_blocks for ln in b.split('\n')
                 if re.match(r'^\s*\[\d{1,2}:\d{2}:\d{2}\]', ln) and not S.is_quote_line(ln.strip())
-            )
-            if summary_only.strip():
-                ov = rot.call(build_overview_sys(cfg), summary_only, tag='[概要]')
-                if ov:
-                    sess['overview'] = normalize_numbers(clean_punctuation(ov))
-                    save_progress(progress, progress_path)
-                    log(f'  概要生成完成（{len(ov)} 字）')
+            ]
+            if ov_lines:
+                sys_ov = build_overview_sys(cfg)
+                attempts = [
+                    (70, '请概括下面这些要点，只输出一段 200–300 字的连续中文 prose：\n'),
+                    (36, '请概括下面这些要点，只输出一段 200–300 字的连续中文 prose：\n'),
+                    (14, '请用不超过 300 字的一段中文，概括这场直播整体做了什么、氛围如何：\n'),
+                ]
+                for k, (cap, head) in enumerate(attempts, 1):
+                    payload = '\n'.join(sample_overview_lines(ov_lines, cap))
+                    user = (head + payload
+                            + '\n\n再次强调：不要时间戳，不要列表，不要换行，不要原文照抄，只写整体印象。')
+                    ov = rot.call(sys_ov, user, tag=f'[概要{k}]')
+                    if not ov:
+                        continue
+                    ov = S.strip_md_markers(normalize_numbers(clean_punctuation(ov.strip())))
+                    try:
+                        import terminology as TERM
+                        if TERM is not None:
+                            ov, _ = TERM.normalize(ov)
+                    except Exception:
+                        pass
+                    if is_valid_overview(ov):
+                        sess['overview'] = ov
+                        save_progress(progress, progress_path)
+                        log(f'  概要生成完成（第{k}次，{len(ov)} 字）')
+                        break
+                    log(f'  概要第{k}次不合格（{len(ov)} 字，含时间戳/换行或长度越界），收缩输入重试')
                 else:
-                    log.error('  概要生成失败，跳过概要（不影响正文）')
+                    log.error('  概要生成失败（模型复读/超长），跳过概要（不影响正文，续跑可重试）')
         overview = sess.get('overview', '')
 
         # 话题分隔：合并全部块 → 调模型在话题边界插入横线
